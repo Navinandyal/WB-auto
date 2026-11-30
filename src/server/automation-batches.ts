@@ -30,3 +30,14 @@ export async function readAutomationBatches(database: {query:(...args:any[])=>Pr
   const items=result.rows.slice(0,limit);
   return {items,nextCursor:result.rows.length>limit?items.at(-1).id:null};
 }
+
+export async function readAutomationSummary(database:{query:(...args:any[])=>Promise<any>},owner:number|null) {
+  const result=await database.query(`SELECT count(*)::int AS total,
+    count(*) FILTER (WHERE status IN ('SENT','DELIVERED','READ'))::int AS sent,
+    count(*) FILTER (WHERE status='FAILED')::int AS failed,
+    count(*) FILTER (WHERE status IN ('SCHEDULED','PROCESSING'))::int AS queued,
+    count(*) FILTER (WHERE status='ACCEPTED')::int AS pending,
+    count(*) FILTER (WHERE status NOT IN ('SENT','DELIVERED','READ','FAILED','SCHEDULED','PROCESSING','ACCEPTED'))::int AS other
+    FROM automations WHERE ($1::int IS NULL OR owner_user_id=$1)`,[owner]);
+  return result.rows[0];
+}

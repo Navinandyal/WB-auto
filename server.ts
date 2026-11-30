@@ -1,5 +1,5 @@
 import {resolveRecipientMarkers} from './src/server/message-length.ts';
-import {readAutomationBatches} from './src/server/automation-batches.ts';
+import {readAutomationBatches,readAutomationSummary} from './src/server/automation-batches.ts';
 import { createAdminRecovery } from './src/server/admin-recovery.ts';
 import { createApiCors } from './src/server/api-cors.ts';
 import { checkAppWebhook } from './src/server/app-webhook-check.ts';
@@ -3275,6 +3275,11 @@ app.get('/api/automation-statuses',requireAuth,async(req:AuthRequest,res)=>{
  }catch(error:any){res.status(error.statusCode===400?400:503).json({error:error.statusCode===400?error.message:'Message status is temporarily unavailable.'});}
 });
 
+app.get('/api/automation-summary',requireAuth,async(req:AuthRequest,res)=>{
+ try{res.set('Cache-Control','private, no-store');res.json(await readAutomationSummary(pool,req.user!.role==='admin'?null:req.user!.id));}
+ catch{res.status(503).json({error:'Message totals are temporarily unavailable.'});}
+});
+
 app.get('/api/automation-batches',requireAuth,async(req:AuthRequest,res)=>{
  try{res.set('Cache-Control','private, no-store');res.json(await readAutomationBatches(pool,req.user!.role==='admin'?null:req.user!.id,req.query));}
  catch(e:any){res.status(e.statusCode===400?400:503).json({error:e.statusCode===400?e.message:'Message batches are temporarily unavailable.'});}
@@ -3754,7 +3759,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-batch-preview-20261130',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-message-center-20261130',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});
