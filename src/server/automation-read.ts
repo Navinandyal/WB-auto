@@ -1,5 +1,8 @@
+import {pageOptions} from './pagination.ts';
+export {pageOptions} from './pagination.ts';
+import {batchCondition} from './automation-batches.ts';
 import {automations,contacts,messageTemplates} from '../db/schema.ts';
-import {and,desc,eq,lt,getTableColumns, sql, type SQLWrapper} from 'drizzle-orm';
+import {and,desc,eq,lt,inArray,notInArray,getTableColumns, sql, type SQLWrapper} from 'drizzle-orm';
 // Project in PostgreSQL: removing bytes after fetching would not reduce pooler egress.
 export function compactComponents(column:SQLWrapper){
  return sql`COALESCE((SELECT jsonb_agg(part.value - 'greetsync_media_preview' ORDER BY part.ordinality) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${column})='array' THEN ${column} ELSE '[]'::jsonb END) WITH ORDINALITY AS part(value,ordinality)), '[]'::jsonb)`;
@@ -47,16 +50,16 @@ export const MAX_BULK_RECIPIENTS=2000;
 export function validateAudience(ids:number[]){
  if(!ids.length||ids.length>MAX_BULK_RECIPIENTS)throw Object.assign(new Error('Select between 1 and 2,000 contacts per batch.'),{statusCode:400});
 }
-export function pageOptions(query:any){
- const limit=query?.limit==null?50:Number(query.limit);const before=query?.before==null?null:Number(query.before);
- if(!Number.isInteger(limit)||limit<1||limit>100||before!==null&&(!Number.isSafeInteger(before)||before<=0))throw Object.assign(new Error('Use a page size of 1-100 and a valid before ID.'),{statusCode:400});
- return {limit,before};
-}
 export async function readAutomationPage(database:any,owner:number|null,query:any){
  const {limit,before}=pageOptions(query);
+ const batch=batchCondition(query?.batch);
+ const status=String(query?.status||'ALL');
+ const statuses:Record<string,string[]>= {SENT:['SENT','DELIVERED','READ'],FAILED:['FAILED'],QUEUED:['SCHEDULED','PROCESSING'],PENDING:['ACCEPTED'],OTHER:['PAUSED','CANCELLED','SIMULATED']};
+ if(status!=='ALL'&&!statuses[status])throw Object.assign(new Error('Invalid message status filter.'),{statusCode:400});
+ const statusCondition=status==='ALL'?undefined:status==='OTHER'?notInArray(automations.status,['SENT','DELIVERED','READ','FAILED','SCHEDULED','PROCESSING','ACCEPTED']):inArray(automations.status,statuses[status]);
  const rows=await database.select(automationListSelect).from(automations)
   .innerJoin(contacts,eq(automations.contactId,contacts.id)).innerJoin(messageTemplates,eq(automations.templateId,messageTemplates.id))
-  .where(and(owner===null?undefined:eq(automations.ownerUserId,owner),before===null?undefined:lt(automations.id,before)))
+  .where(and(batch,statusCondition,owner===null?undefined:eq(automations.ownerUserId,owner),before===null?undefined:lt(automations.id,before)))
   .orderBy(desc(automations.id)).limit(limit+1);
  const items=rows.slice(0,limit);
  return {items,nextCursor:rows.length>limit?items[items.length-1].id:null};

@@ -1,3 +1,4 @@
+import { bodyLengthCheck } from './message-length.ts';
 import {verifyMessageMedia} from './media-check.ts';
 import { metaErrorText } from './marketing-limits.ts';
 import { randomUUID } from 'node:crypto';
@@ -412,6 +413,9 @@ export class WhatsAppService {
       templateComponents = [],
       fallbackToHelloWorldIfNotFound = false,
     } = params;
+
+    const bodyCheck = bodyLengthCheck(templateComponents, variables);
+    if (!bodyCheck.valid) return {success:false,error:bodyCheck.error!,errorCode:'BODY_TOO_LONG'};
 
     const normalizedRecipient = this.normalizePhoneForWhatsApp(recipientPhone);
     if (!normalizedRecipient || normalizedRecipient.length < 8) {

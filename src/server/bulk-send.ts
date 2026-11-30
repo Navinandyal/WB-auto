@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { automations } from '../db/schema.ts';
 import { previewSnapshot } from './template-rules.ts';
+import { bodyLengthCheck } from './message-length.ts';
 import { sameSendVariables } from './message-acceptance.ts';
 
 /** Commit the entire audience before responding. No network send occurs in this transaction.
@@ -24,9 +25,10 @@ export async function enqueueSendNowBatch(database: any, ownerUserId: number, re
         throw Object.assign(new Error('This send request ID was already used with different content. Start a new message.'), {statusCode: 409});
       }
     }
-    const fresh = recipients.filter(row => !saved.has(row.contact.id));
+    const fresh = recipients.filter(row => !saved.has(row.contact.id)).map(row => ({...row,bodyCheck:bodyLengthCheck(template.components,row.vars)}));
     if (fresh.length) {
-      await assertCapacity(fresh.length, tx);
+      const validCount = fresh.filter(row => row.bodyCheck.valid).length;
+      if (validCount) await assertCapacity(validCount, tx);
       const now = schedule?.at ?? new Date();
       // Bounded statements, one transaction: parameter count and memory do not
       // grow into one enormous INSERT, and failure rolls back the whole audience.
@@ -34,7 +36,9 @@ export async function enqueueSendNowBatch(database: any, ownerUserId: number, re
       const created = await tx.insert(automations).values(fresh.slice(offset,offset+100).map(row => ({
         ownerUserId, contactId: row.contact.id, templateId: template.id,
         variables: row.vars, templateSnapshot: previewSnapshot(template),
-        scheduledAt: now, timezone: schedule?.timezone ?? 'Asia/Kolkata', status: 'SCHEDULED',
+        scheduledAt: now, timezone: schedule?.timezone ?? 'Asia/Kolkata', status: row.bodyCheck.valid ? 'SCHEDULED' : 'FAILED',
+        executedAt: row.bodyCheck.valid ? null : new Date(),
+        errorMessage: row.bodyCheck.error,
         sendRequestId: key(row.contact.id),
       }))).returning({id:automations.id,contactId:automations.contactId,status:automations.status,errorMessage:automations.errorMessage});
       for (const row of created) saved.set(row.contactId, row);

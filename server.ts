@@ -1,3 +1,5 @@
+import {resolveRecipientMarkers} from './src/server/message-length.ts';
+import {readAutomationBatches} from './src/server/automation-batches.ts';
 import { createAdminRecovery } from './src/server/admin-recovery.ts';
 import { createApiCors } from './src/server/api-cors.ts';
 import { checkAppWebhook } from './src/server/app-webhook-check.ts';
@@ -2783,7 +2785,7 @@ function resolveTemplateVariablesForContact(components:any[], supplied:unknown, 
   };
   for(const [key,value] of Object.entries(input)){
     let text=String(value??'').trim();
-    for(const [marker,replacement] of Object.entries(markerValues)) text=text.replace(new RegExp(`\{\{${marker}\}\}`,'gi'),replacement);
+    text=resolveRecipientMarkers(text,markerValues);
     if(text) result[String(key)]=text;
   }
   for(const requirement of extractTemplateVariableRequirements(components)){
@@ -3273,6 +3275,11 @@ app.get('/api/automation-statuses',requireAuth,async(req:AuthRequest,res)=>{
  }catch(error:any){res.status(error.statusCode===400?400:503).json({error:error.statusCode===400?error.message:'Message status is temporarily unavailable.'});}
 });
 
+app.get('/api/automation-batches',requireAuth,async(req:AuthRequest,res)=>{
+ try{res.set('Cache-Control','private, no-store');res.json(await readAutomationBatches(pool,req.user!.role==='admin'?null:req.user!.id,req.query));}
+ catch(e:any){res.status(e.statusCode===400?400:503).json({error:e.statusCode===400?e.message:'Message batches are temporarily unavailable.'});}
+});
+
 app.get('/api/automations/feed',requireAuth,async(req:AuthRequest,res)=>{
  try{res.set('Cache-Control','private, no-store');res.json(await readAutomationPage(db,req.user!.role==='admin'?null:req.user!.id,req.query));}
  catch(e:any){res.status(e.statusCode===400?400:503).json({error:e.statusCode===400?e.message:'Message history is temporarily unavailable.'});}
@@ -3340,7 +3347,7 @@ app.post('/api/automations', requireAuth, requireActiveBusinessPackage, async (r
     if (req.user?.role === 'admin') return res.status(403).json({ error: 'Create automations from a business account.' });
     const rawIds = Array.isArray(req.body?.contactIds) ? req.body.contactIds : [req.body?.contactId];
     const contactIds: number[] = [...new Set<number>(rawIds.map((value: unknown) => Number(value)).filter((value: number) => Number.isInteger(value) && value > 0))];
-    const tId = Number(req.body?.templateId), variables = req.body?.variables || {}, scheduledAt = req.body?.scheduledAt, timezone = String(req.body?.timezone || 'Asia/Kolkata');
+    const tId = Number(req.body?.templateId), variables = {...(req.body?.variables || {}),__audience_label:String(req.body?.audienceLabel||'Selected contacts').trim().slice(0,240)}, scheduledAt = req.body?.scheduledAt, timezone = String(req.body?.timezone || 'Asia/Kolkata');
     if (!contactIds.length || !tId || !scheduledAt) return res.status(400).json({ error: 'Audience, template and scheduled date/time are required.' });
     validateAudience(contactIds);
     const targetDate = new Date(scheduledAt);
@@ -3376,13 +3383,13 @@ app.post('/api/automations', requireAuth, requireActiveBusinessPackage, async (r
       targetRole: 'BUSINESS',
       type: 'AUTOMATION',
       title: 'Automation scheduled',
-      message: `${result.length} message${result.length === 1 ? '' : 's'} scheduled using ${template.name}.`,
+      message: `${result.filter(row=>row.status==='SCHEDULED').length} queued; ${result.filter(row=>row.status==='FAILED').length} failed validation using ${template.name}.`,
       entityType: 'AUTOMATION',
       entityId: created[0]?.id || null,
     });
     } catch { console.warn('[Schedule] Queue committed; notification/audit refresh pending.'); }
     const confirmed=created;
-    res.status(201).json({success:true,requestId,count:result.length,previewCount:confirmed.length,automations:confirmed,automation:confirmed[0]||null});
+    res.status(201).json({success:true,requestId,count:result.length,queued:result.filter(row=>row.status==='SCHEDULED').length,failed:result.filter(row=>row.status==='FAILED').length,results:result.filter(row=>row.status==='FAILED').slice(0,50),previewCount:confirmed.length,automations:confirmed,automation:confirmed[0]||null});
   } catch(err:any){sendRuleError(res,err,'Failed to schedule automation.');}
 });
 
@@ -3463,7 +3470,7 @@ const sendNowHandler=async(req:AuthRequest,res:any)=>{
     ids=[...new Set(ids)];validateAudience(ids);
     const [template]=await db.select(templateListSelect).from(messageTemplates).where(and(eq(messageTemplates.id,Number(req.body?.templateId)),eq(messageTemplates.ownerUserId,userId))).limit(1);
     if(!template||template.status!=='APPROVED')return res.status(400).json({error:'Select a Meta-approved template from your business.'});
-    const vars={...(req.body?.variables||{}),__send_now:'true'};
+    const vars={...(req.body?.variables||{}),__send_now:'true',__audience_label:String(req.body?.audienceLabel||'Selected contacts').trim().slice(0,240)};
     const retryOf=await retryReference(userId,req.body?.retryOfAutomationId,ids,req.body?.duplicateAcknowledged===true);
     if(retryOf)Object.assign(vars,{__retry_of:retryOf});
     const headerError=templateHeaderError(template.components as any[],vars);if(headerError)return res.status(400).json({error:headerError});
@@ -3747,7 +3754,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-recovery-20261126',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-batch-preview-20261130',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});
