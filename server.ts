@@ -1,3 +1,4 @@
+import {isValidPersonName,isValidEmailSyntax} from './src/server/profile-validation.ts';
 import {resolveRecipientMarkers} from './src/server/message-length.ts';
 import {readAutomationBatches,readAutomationSummary} from './src/server/automation-batches.ts';
 import { createAdminRecovery } from './src/server/admin-recovery.ts';
@@ -128,18 +129,7 @@ const sendRuleError = (res: any, err: any, fallback = 'Request failed.') => {
 };
 
 
-const PERSON_NAME_RE = /^[\p{L}][\p{L}\p{M} .'-]{1,79}$/u;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const IMAGE_DATA_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\r\n]+$/i;
-
-function isValidPersonName(value: unknown): boolean {
-  const name = String(value ?? '').trim();
-  return PERSON_NAME_RE.test(name);
-}
-
-function isValidEmailSyntax(value: unknown): boolean {
-  return EMAIL_RE.test(String(value ?? '').trim());
-}
 
 function validateImageData(value: unknown, maxCharacters = 2_500_000): string | null {
   if (value === null || value === undefined || value === '') return null;
@@ -3759,7 +3749,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-message-center-20261130',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-admin-refresh-20261130',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});

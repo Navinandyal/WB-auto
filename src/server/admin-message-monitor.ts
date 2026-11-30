@@ -1,9 +1,9 @@
 /** One activity per scheduled send, plus standalone outbound messages.
  * UTC database timestamps are grouped by the business reporting zone explicitly.
- * ACCEPTED is labelled Sent; an uncertain transport result remains Processing.
+ * Acceptance stays pending confirmation; an uncertain transport result remains Processing.
  */
 export const reportingTimezone = 'Asia/Kolkata';
-const statuses = ['ALL','SENT','FAILED','SCHEDULED','PROCESSING','PAUSED','CANCELLED','SIMULATED'];
+const statuses = ['ALL','PENDING','SENT','FAILED','SCHEDULED','PROCESSING','PAUSED','CANCELLED','SIMULATED'];
 export function monitorOptions(query: Record<string, unknown>) {
   const date = (value: unknown) => {
     if (!value) return null;
@@ -26,7 +26,10 @@ export const messageMonitorSql = `WITH activity AS (
  u.business_name AS "businessName",u.name AS "ownerName",c.name AS "contactName",c.phone AS "contactPhone",
  COALESCE(a.template_snapshot->>'name',t.name,m.template_name) AS "templateName",
  COALESCE(a.template_snapshot->>'language',t.language,m.template_language) AS language,
- COALESCE(a.template_snapshot->'components',t.components,'[]'::jsonb) AS components,
+ COALESCE((SELECT jsonb_agg(part.value - 'greetsync_media_preview' ORDER BY part.ordinality)
+   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(COALESCE(a.template_snapshot->'components',t.components))='array'
+     THEN COALESCE(a.template_snapshot->'components',t.components) ELSE '[]'::jsonb END)
+   WITH ORDINALITY AS part(value,ordinality)), '[]'::jsonb) AS components,
  COALESCE(m.variables,a.variables,'{}'::jsonb) AS variables,
  COALESCE(m.status,a.status) AS "rawStatus",m.whatsapp_message_id AS "whatsappMessageId",
  COALESCE(m.error_message,a.error_message) AS "errorMessage",m.error_code AS "errorCode",
@@ -46,7 +49,8 @@ export const messageMonitorSql = `WITH activity AS (
 ), labelled AS (
  SELECT *, CASE
  WHEN "rawStatus"='ACCEPTED' AND variables->>'__meta_message_status'='unknown' THEN 'PROCESSING'
- WHEN "rawStatus" IN ('ACCEPTED','SENT','DELIVERED','READ') THEN 'SENT'
+ WHEN "rawStatus"='ACCEPTED' THEN 'PENDING'
+ WHEN "rawStatus" IN ('SENT','DELIVERED','READ') THEN 'SENT'
  ELSE "rawStatus" END AS status,
  (("activityAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date AS day
  FROM activity
@@ -55,13 +59,13 @@ export const messageMonitorSql = `WITH activity AS (
  AND ($2::date IS NULL OR day>=$2) AND ($3::date IS NULL OR day<=$3)
  AND ($4::text='' OR POSITION(LOWER($4) IN LOWER(CONCAT_WS(' ',"businessName","ownerName","contactName","contactPhone","templateName")))>0)
 ), selected AS (SELECT * FROM bounded WHERE $5='ALL' OR status=$5),
- daily AS (SELECT day,COUNT(*)::int AS total,COUNT(*) FILTER(WHERE status='SENT')::int AS sent,
+ daily AS (SELECT day,COUNT(*)::int AS total,COUNT(*) FILTER(WHERE status='SENT')::int AS sent,COUNT(*) FILTER(WHERE status='PENDING')::int AS pending,
  COUNT(*) FILTER(WHERE status='FAILED')::int AS failed,COUNT(*) FILTER(WHERE status='SCHEDULED')::int AS scheduled,
  COUNT(*) FILTER(WHERE status='PROCESSING')::int AS processing,
  COUNT(*) FILTER(WHERE status IN ('PAUSED','CANCELLED','SIMULATED'))::int AS other
  FROM bounded GROUP BY day ORDER BY day DESC LIMIT 90)
  SELECT jsonb_build_object(
- 'summary', (SELECT jsonb_build_object('total',COUNT(*),'sent',COUNT(*) FILTER(WHERE status='SENT'),
+ 'summary', (SELECT jsonb_build_object('total',COUNT(*),'sent',COUNT(*) FILTER(WHERE status='SENT'),'pending',COUNT(*) FILTER(WHERE status='PENDING'),
  'failed',COUNT(*) FILTER(WHERE status='FAILED'),'scheduled',COUNT(*) FILTER(WHERE status='SCHEDULED'),
  'processing',COUNT(*) FILTER(WHERE status='PROCESSING'),'other',COUNT(*) FILTER(WHERE status IN ('PAUSED','CANCELLED','SIMULATED'))) FROM bounded),
  'daily',COALESCE((SELECT jsonb_agg(to_jsonb(daily) ORDER BY day DESC) FROM daily),'[]'::jsonb),
