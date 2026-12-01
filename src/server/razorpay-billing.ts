@@ -59,6 +59,9 @@ export function createRazorpayBilling(database:Database,gateway:Gateway,env=proc
     if(!['ONCE','AUTOPAY'].includes(kind)||!/^[A-Za-z0-9_-]{8,128}$/.test(requestKey))throw error('Invalid payment request.');
     if(kind==='AUTOPAY'&&!consent)throw error('Please approve the AutoPay terms before continuing.');
     const result=await tx(async c=>{
+      await c.query('SELECT pg_advisory_xact_lock(81725,1)');
+      const saved=(await c.query('SELECT key_id FROM billing_gateway_settings WHERE id=1')).rows[0];
+      if(saved&&saved.key_id!==config().keyId)throw error('Payment configuration is refreshing. Try again shortly.',409);
       await c.query('SELECT pg_advisory_xact_lock(81724,$1)',[owner]);
       const user=(await c.query("SELECT * FROM users WHERE id=$1 AND role<>'admin' AND is_active=TRUE AND approval_status IN ('ACTIVE','APPROVED')",[owner])).rows[0];
       if(!user)throw error('An active business account is required.',403);

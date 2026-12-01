@@ -1,9 +1,11 @@
+import {paymentSettings} from './payment-configuration.ts';
 import {randomBytes} from 'node:crypto';
 import {createRazorpayBilling,razorpayGateway} from './razorpay-billing.ts';
 import {paymentCheckoutPage} from './payment-checkout-page.ts';
 
-export function registerPaymentRoutes(app:any,database:any,requireAuth:any,requireAdmin:any,env=process.env,gateway=razorpayGateway(env)){
-  const billing=createRazorpayBilling(database,gateway,env);
+export function registerPaymentRoutes(app:any,database:any,requireAuth:any,requireAdmin:any,env=process.env,gateway?:Parameters<typeof createRazorpayBilling>[1]){
+  const settings=paymentSettings(database,env);
+  const billing=createRazorpayBilling(database,gateway||razorpayGateway(settings.active),settings.active);
   const sendError=(res:any,error:any)=>res.status(error.statusCode||503).json({error:error.statusCode?error.message:'Payment service temporarily unavailable. Check status before paying again.'});
   const windows=new Map<string,{count:number;until:number}>();
   const rate=(key:string,max=15)=>{
@@ -18,6 +20,15 @@ export function registerPaymentRoutes(app:any,database:any,requireAuth:any,requi
       (url.protocol!=='https:'&&!(env.NODE_ENV!=='production'&&['localhost','127.0.0.1'].includes(url.hostname))))throw Object.assign(new Error('Configure the public HTTPS backend URL before accepting payments.'),{statusCode:503});
     return url.origin;
   };
+  app.use(['/api/billing','/api/admin/payments','/api/admin/billing','/api/admin/payment-configuration','/pay','/api/webhooks/razorpay'],async(_req:any,res:any,next:any)=>{
+    try{await settings.refresh();next();}catch(error){sendError(res,error);}
+  });
+  app.get('/api/admin/payment-configuration',requireAuth,requireAdmin,async(_req:any,res:any)=>{
+    try{await settings.refresh(true);res.set('Cache-Control','no-store').json(settings.summary());}catch(error){sendError(res,error);}
+  });
+  app.post('/api/admin/payment-configuration',requireAuth,requireAdmin,async(req:any,res:any)=>{
+    try{rate('setup:'+req.user.id,5);res.set('Cache-Control','no-store').json(await settings.save(req.body));}catch(error){sendError(res,error);}
+  });
   app.get('/api/billing/gateway',requireAuth,(_req:any,res:any)=>res.json({configured:billing.config().configured,mode:billing.config().mode,autoPay:true,cycles:billing.config().cycles}));
   app.post('/api/billing/checkout',requireAuth,async(req:any,res:any)=>{
     try{if(req.user.role==='admin')return res.status(403).json({error:'Use a business account to purchase a package.'});
@@ -68,5 +79,5 @@ export function registerPaymentRoutes(app:any,database:any,requireAuth:any,requi
       res.json(await billing.webhook(raw,req.headers['x-razorpay-signature'],req.headers['x-razorpay-event-id']));
     }catch(error){sendError(res,error);}
   });
-  return billing;
+  return {...billing,closeAccount:async(owner:number,finalize:Parameters<typeof billing.closeAccount>[1])=>{await settings.refresh();return billing.closeAccount(owner,finalize);}};
 }

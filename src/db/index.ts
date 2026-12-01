@@ -423,6 +423,12 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
         CREATE INDEX IF NOT EXISTS user_subscriptions_user_status_idx ON user_subscriptions(user_id, status);
         CREATE INDEX IF NOT EXISTS user_subscriptions_end_idx ON user_subscriptions(ends_at);
         ALTER TABLE user_subscriptions ADD COLUMN IF NOT EXISTS package_snapshot JSONB;
+        CREATE TABLE IF NOT EXISTS billing_gateway_settings (
+          id INTEGER PRIMARY KEY CHECK(id=1), key_id TEXT NOT NULL,
+          key_secret_encrypted TEXT NOT NULL, webhook_secret_encrypted TEXT NOT NULL,
+          cycles INTEGER NOT NULL DEFAULT 12 CHECK(cycles BETWEEN 1 AND 120),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS billing_checkouts (
           id TEXT PRIMARY KEY, owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           package_id INTEGER NOT NULL REFERENCES subscription_packages(id) ON DELETE RESTRICT,
