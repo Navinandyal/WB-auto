@@ -422,6 +422,31 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
         CREATE INDEX IF NOT EXISTS subscription_packages_active_idx ON subscription_packages(is_active, package_type);
         CREATE INDEX IF NOT EXISTS user_subscriptions_user_status_idx ON user_subscriptions(user_id, status);
         CREATE INDEX IF NOT EXISTS user_subscriptions_end_idx ON user_subscriptions(ends_at);
+        ALTER TABLE user_subscriptions ADD COLUMN IF NOT EXISTS package_snapshot JSONB;
+        CREATE TABLE IF NOT EXISTS billing_checkouts (
+          id TEXT PRIMARY KEY, owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          package_id INTEGER NOT NULL REFERENCES subscription_packages(id) ON DELETE RESTRICT,
+          request_key TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('ONCE','AUTOPAY')),
+          snapshot JSONB NOT NULL, status TEXT NOT NULL DEFAULT 'CREATING',
+          gateway_key_id TEXT NOT NULL, order_id TEXT UNIQUE, subscription_id TEXT UNIQUE, plan_id TEXT,
+          token_hash TEXT, expires_at TIMESTAMPTZ, last_error TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE(owner_user_id,request_key)
+        );
+        CREATE INDEX IF NOT EXISTS billing_checkouts_owner_idx ON billing_checkouts(owner_user_id,created_at DESC);
+        CREATE TABLE IF NOT EXISTS billing_payments (
+          payment_id TEXT PRIMARY KEY, checkout_id TEXT NOT NULL REFERENCES billing_checkouts(id) ON DELETE CASCADE,
+          owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          amount_paise INTEGER NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL,
+          grant_id INTEGER REFERENCES user_subscriptions(id) ON DELETE SET NULL,
+          cycle_start TIMESTAMPTZ, cycle_end TIMESTAMPTZ, invoice_id TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS billing_invoice_unique_idx ON billing_payments(invoice_id) WHERE invoice_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS billing_payments_owner_idx ON billing_payments(owner_user_id,created_at DESC);
+        CREATE TABLE IF NOT EXISTS billing_webhook_events (
+          id TEXT PRIMARY KEY,event_type TEXT NOT NULL,processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS template_suggestions (
           id SERIAL PRIMARY KEY,
           created_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,

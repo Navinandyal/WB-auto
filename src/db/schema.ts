@@ -226,6 +226,7 @@ export const userSubscriptions = pgTable('user_subscriptions', {
   approvedById: integer('approved_by_id').references(() => users.id, { onDelete: 'set null' }),
   pricePaiseSnapshot: integer('price_paise_snapshot').default(0).notNull(),
   messageLimitSnapshot: integer('message_limit_snapshot').default(0).notNull(),
+  packageSnapshot: jsonb('package_snapshot').$type<Record<string,any>>(),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),

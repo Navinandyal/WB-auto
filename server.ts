@@ -1,3 +1,4 @@
+import {registerPaymentRoutes} from './src/server/payment-routes.ts';
 import {isValidPersonName,isValidEmailSyntax} from './src/server/profile-validation.ts';
 import {resolveRecipientMarkers} from './src/server/message-length.ts';
 import {readAutomationBatches,readAutomationSummary} from './src/server/automation-batches.ts';
@@ -338,8 +339,9 @@ async function initializeApplicationServices() {
   }
 
   const purgeExpiredAccounts = async () => {
-    const result = await pool.query(`DELETE FROM users WHERE approval_status = 'DELETION_PENDING' AND purge_after IS NOT NULL AND purge_after <= NOW() RETURNING id`);
-    if (result.rowCount) console.log(`[Account] Purged ${result.rowCount} expired deleted account(s).`);
+    const accounts=await pool.query("SELECT id FROM users WHERE approval_status='DELETION_PENDING' AND purge_after IS NOT NULL AND purge_after<=NOW()");
+    for(const account of accounts.rows)await paymentBilling.closeAccount(account.id,async c=>{await c.query("DELETE FROM users WHERE id=$1 AND approval_status='DELETION_PENDING' AND purge_after<=NOW()",[account.id]);});
+    if(accounts.rowCount)console.log(`[Account] Purged ${accounts.rowCount} expired deleted account(s).`);
   };
 
   await purgeExpiredAccounts();
@@ -676,18 +678,22 @@ app.get('/api/billing/summary', requireAuth, async (req: AuthRequest, res) => {
   } catch (err: any) { sendRuleError(res, err, 'Unable to load billing information.'); }
 });
 
+const paymentBilling=registerPaymentRoutes(app,pool,requireAuth,requireAdmin);
+
 app.post('/api/billing/purchase', requireAuth, async (req: AuthRequest, res) => {
   try {
     if (req.user?.role === 'admin') return res.status(403).json({ error: 'Use a business account to request a package.' });
     const packageId = Number(req.body?.packageId);
     const [pkg] = await db.select().from(subscriptionPackages).where(and(eq(subscriptionPackages.id, packageId), eq(subscriptionPackages.isActive, true))).limit(1);
     if (!pkg) return res.status(404).json({ error: 'Package is not available.' });
+    if(pkg.pricePaise>0)return res.status(402).json({error:'Use secure checkout to pay. Paid packages activate automatically after verification.',code:'PAYMENT_REQUIRED'});
     const [existingPending] = await db.select().from(userSubscriptions).where(and(
       eq(userSubscriptions.userId, req.user!.id), eq(userSubscriptions.packageId, packageId), eq(userSubscriptions.status, 'PENDING')
     )).limit(1);
     if (existingPending) return res.status(409).json({ error: 'This package request is already pending admin approval.' });
 
     const now = new Date();
+    if(pkg.packageType==='BASE'&&(await pool.query("SELECT 1 FROM billing_checkouts WHERE owner_user_id=$1 AND kind='AUTOPAY' AND status NOT IN ('CANCELLED','COMPLETED','EXPIRED') LIMIT 1",[req.user!.id])).rows.length)return res.status(409).json({error:'Turn off your existing AutoPay agreement before changing base packages.'});
     const currentAccess = await getPackageAccessSummary(req.user!.id);
     if (pkg.packageType === 'MESSAGE_ADDON' && !currentAccess.active) {
       return res.status(409).json({ error: 'Activate a base package before purchasing a message add-on.' });
@@ -758,10 +764,10 @@ app.post('/api/account/deactivate', requireAuth, async(req:AuthRequest,res)=>{
     const [account]=await db.select().from(users).where(eq(users.id,req.user!.id)).limit(1);
     if(!account?.passwordHash||!verifyPassword(String(req.body?.password||''),account.passwordHash))return res.status(401).json({error:'Enter your correct current password.'});
     const now=new Date();
-    await db.transaction(async tx=>{
-      await tx.update(users).set({isActive:false,approvalStatus:'DEACTIVATED',deletionRequestedAt:null,purgeAfter:null}).where(eq(users.id,req.user!.id));
-      await tx.update(refreshSessions).set({revokedAt:now}).where(eq(refreshSessions.userId,req.user!.id));
-      await tx.update(automations).set({status:'CANCELLED',errorMessage:'Account deactivated.',updatedAt:now}).where(and(eq(automations.ownerUserId,req.user!.id),inArray(automations.status,['SCHEDULED','PAUSED'])));
+    await paymentBilling.closeAccount(req.user!.id,async c=>{
+      await c.query("UPDATE users SET is_active=FALSE,approval_status='DEACTIVATED',deletion_requested_at=NULL,purge_after=NULL WHERE id=$1",[req.user!.id]);
+      await c.query('UPDATE refresh_sessions SET revoked_at=$2 WHERE user_id=$1',[req.user!.id,now]);
+      await c.query("UPDATE automations SET status='CANCELLED',error_message='Account deactivated.',updated_at=$2 WHERE owner_user_id=$1 AND status IN ('SCHEDULED','PAUSED')",[req.user!.id,now]);
     });
     await pool.query('UPDATE biometric_credentials SET revoked_at=NOW() WHERE user_id=$1',[req.user!.id]);
     await pool.query('DELETE FROM push_devices WHERE user_id=$1',[req.user!.id]);
@@ -786,14 +792,11 @@ app.post('/api/account/delete', requireAuth, async (req: AuthRequest, res) => {
     const now = new Date();
     // Schedule slightly before the 30-day boundary; the hourly purge keeps retention at or below 30 days while the service is running.
     const purgeAfter = new Date(now.getTime() + (29 * 24 + 23) * 60 * 60 * 1000);
-    await db.update(users).set({
-      isActive: false,
-      approvalStatus: 'DELETION_PENDING',
-      deletionRequestedAt: now,
-      purgeAfter,
-    }).where(eq(users.id, req.user.id));
-    await db.update(refreshSessions).set({ revokedAt: now }).where(and(eq(refreshSessions.userId, req.user.id), isNull(refreshSessions.revokedAt)));
-    await db.update(automations).set({ status: 'CANCELLED', errorMessage: 'Account deletion requested.', updatedAt: now }).where(and(eq(automations.ownerUserId, req.user.id), inArray(automations.status, ['SCHEDULED','PROCESSING'])));
+    await paymentBilling.closeAccount(req.user.id,async c=>{
+      await c.query("UPDATE users SET is_active=FALSE,approval_status='DELETION_PENDING',deletion_requested_at=$2,purge_after=$3 WHERE id=$1",[req.user!.id,now,purgeAfter]);
+      await c.query('UPDATE refresh_sessions SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL',[req.user!.id,now]);
+      await c.query("UPDATE automations SET status='CANCELLED',error_message='Account deletion requested.',updated_at=$2 WHERE owner_user_id=$1 AND status IN ('SCHEDULED','PROCESSING')",[req.user!.id,now]);
+    });
     await pool.query('UPDATE biometric_credentials SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [req.user.id]);
     await db.insert(auditLogs).values({ action: 'ACCOUNT_DELETION_REQUESTED', actor: req.user.phone || String(req.user.id), details: { userId: req.user.id, purgeAfter: purgeAfter.toISOString() } });
     await createNotification({ targetRole: 'ADMIN', type: 'ACCOUNT', title: 'Business account deletion requested', message: `Business user ${req.user.name || req.user.id} requested account deletion. Data is scheduled for permanent deletion by ${purgeAfter.toISOString().slice(0,10)}.`, entityType: 'BUSINESS', entityId: req.user.id });
@@ -889,6 +892,7 @@ app.post('/api/admin/subscriptions/:id/activate', requireAuth, requireAdmin, asy
     const id=Number(req.params.id);
     const [request]=await db.select({subscription:userSubscriptions,pkg:subscriptionPackages}).from(userSubscriptions).innerJoin(subscriptionPackages,eq(userSubscriptions.packageId,subscriptionPackages.id)).where(eq(userSubscriptions.id,id)).limit(1);
     if(!request) return res.status(404).json({error:'Subscription request not found.'});
+    if(request.subscription.status!=='PENDING')return res.status(409).json({error:'Only a pending legacy request can be manually activated. Verified payments activate automatically.'});
     const now=new Date(); let endsAt=addMonthsUtc(now,request.pkg.durationMonths);
     if(request.pkg.packageType==='BASE') {
       await db.update(userSubscriptions).set({status:'CANCELLED',updatedAt:now}).where(and(eq(userSubscriptions.userId,request.subscription.userId),eq(userSubscriptions.status,'ACTIVE')));
@@ -3749,7 +3753,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-admin-refresh-20261130',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-razorpay-autopay-20261201',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});
