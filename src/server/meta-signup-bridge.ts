@@ -4,7 +4,7 @@ export function metaSignupBridgeHeaders(nonce:string){
   return {
     'Cache-Control':'no-store, no-cache, must-revalidate, private',
     'Pragma':'no-cache','Referrer-Policy':'strict-origin-when-cross-origin','X-Content-Type-Options':'nosniff',
-    'Cross-Origin-Opener-Policy':'same-origin-allow-popups',
+    'Cross-Origin-Opener-Policy':'unsafe-none',
     'Content-Security-Policy':`default-src 'self'; script-src 'self' 'nonce-${nonce}' https://connect.facebook.net https://staticxx.facebook.com https://*.fbcdn.net; connect-src 'self' https://connect.facebook.net https://www.facebook.com https://web.facebook.com https://graph.facebook.com https://staticxx.facebook.com; frame-src https://www.facebook.com https://web.facebook.com https://m.facebook.com https://business.facebook.com https://staticxx.facebook.com; img-src 'self' data: https://*.facebook.com https://*.fbcdn.net; style-src 'self' 'nonce-${nonce}'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://www.facebook.com https://web.facebook.com;`,
   };
 }
@@ -22,11 +22,27 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
   const RESUME_SELECTION=${config.resumeSelection===true};
   const btn=document.getElementById('connectBtn'),retry=document.getElementById('retryBtn'),status=document.getElementById('status');
   const key='greetsync-meta-'+SESSION_ID;
-  let launchToken=new URLSearchParams(location.hash.slice(1)).get('token')||'';
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  let webClient=fragment.get('client')==='web';
+  try{if(webClient)sessionStorage.setItem(key+'-web','1');else webClient=sessionStorage.getItem(key+'-web')==='1';}catch(_){}
+  let launchToken=fragment.get('token')||'';
   try{if(launchToken)sessionStorage.setItem(key,launchToken);else launchToken=sessionStorage.getItem(key)||'';}catch(_){}
   history.replaceState(null,'',location.pathname+location.search);
-  let sdkReady=false,loadingSdk=false,loadAttempt=0,sdkTimer=null,codeTimer=null,authCode='',sessionData=null,onboardingEvent='',completing=false,finished=false,cancelled=false;
+  let sdkReady=false,loadingSdk=false,loadAttempt=0,sdkTimer=null,codeTimer=null,authCode='',sessionData=null,onboardingEvent='',completing=false,finished=false,cancelled=false,returning=false,loginOpen=false;
   function show(message,kind='status'){status.textContent=message;status.className=kind;}
+  function returnToApp(){
+    if(returning)return;returning=true;
+    if(webClient||window.name==='greetsync_meta_signup'||window.opener){
+      try{if(window.opener&&!window.opener.closed)window.opener.focus();}catch(_){}
+      try{window.close();}catch(_){}
+      // Remain on the success page if the browser refuses to close this tab.
+      return;
+    }
+    const ua=typeof navigator==='undefined'?'':navigator.userAgent||'';
+    if(/Android|iPhone|iPad|iPod/i.test(ua))location.assign('greetsync://meta-connected');
+  }
+  const returnBtn=document.getElementById('returnBtn');
+  if(returnBtn)returnBtn.addEventListener('click',function(event){event.preventDefault();returning=false;returnToApp();});
   function clearCodeTimer(){if(codeTimer!==null){clearTimeout(codeTimer);codeTimer=null;}}
   function chooseAccount(result){
     completing=false;btn.hidden=true;show('Choose the authorized WhatsApp number you want to connect.');
@@ -69,7 +85,8 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
       document.getElementById('heading').textContent='Your WhatsApp is connected';document.getElementById('intro').textContent='GreetSync has securely saved your authorized account. Return to the app to view your templates and schedule messages.';
       document.getElementById('steps').hidden=true;btn.hidden=true;document.getElementById('details').hidden=false;
       document.getElementById('businessName').textContent=result.verifiedName||result.wabaName||'WhatsApp Business';document.getElementById('phone').textContent=result.displayPhoneNumber||'Connected number';document.getElementById('waba').textContent=result.wabaId||'';document.getElementById('phoneId').textContent=result.phoneNumberId||'';
-      show(result.warning||'Connected successfully. Your account details are saved.','status success');
+      show(result.warning||'Connected successfully. Returning to GreetSync…','status success');
+      setTimeout(returnToApp,900);
     }catch(error){finished=true;btn.hidden=true;show(error.message||'Connection failed. Return to GreetSync to start again.','status error');}
   }
   function isMetaOrigin(value){try{const origin=new URL(value);return origin.protocol==='https:'&&!origin.port&&(origin.hostname==='facebook.com'||origin.hostname.endsWith('.facebook.com'));}catch(_){return false;}}
@@ -84,14 +101,16 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
     }
   });
   btn.addEventListener('click',function(){
-    if(!sdkReady||!window.FB||completing||finished||cancelled)return;
+    if(!sdkReady||!window.FB||completing||finished||cancelled||loginOpen)return;
+    loginOpen=true;
     btn.disabled=true;show('Complete the business connection in the Facebook window…');
     try{window.FB.login(function(response){
+      loginOpen=false;
       if(response&&response.authResponse&&response.authResponse.code){
         authCode=response.authResponse.code;if(sessionData)complete();else{show('Confirming the WhatsApp account you authorized…');clearCodeTimer();codeTimer=setTimeout(complete,8000);}
       }else{btn.disabled=false;show('Facebook returned no authorization. If it showed JSSDK unknown host domain, ask the GreetSync administrator to enable Login with the JavaScript SDK and add '+location.origin+' to the Meta app’s Allowed Domains for the JavaScript SDK. Otherwise, retry after granting access.','status error');}
     },{config_id:CONFIG_ID,response_type:'code',override_default_response_type:true,extras:{setup:{},featureType:'whatsapp_business_app_onboarding',sessionInfoVersion:'3'}});}
-    catch(_){btn.disabled=false;show('Facebook sign-in could not open. Allow the login popup and try again.','status error');}
+    catch(_){loginOpen=false;btn.disabled=false;show('Facebook sign-in could not open. Allow the login popup and try again.','status error');}
   });
   async function resumeSelection(){
     if(!launchToken){show('Return to GreetSync to open your secure connection link.','status error');return;}
