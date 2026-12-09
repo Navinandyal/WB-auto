@@ -1,0 +1,46 @@
+name: greetsync
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: greetsync
+      POSTGRES_USER: greetsync
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a private database password}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U greetsync -d greetsync']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+  api:
+    profiles: [application]
+    build:
+      context: ../..
+    init: true
+    restart: unless-stopped
+    env_file: .env.runtime
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      DATABASE_PROVIDER: postgresql
+      DATABASE_SSL: 'false'
+      DATABASE_TARGET_HOST: postgres
+      DATABASE_TARGET_PORT: '5432'
+      DATABASE_TARGET_NAME: greetsync
+      DATABASE_TARGET_USER: greetsync
+      NODE_OPTIONS: --max-old-space-size=768
+    ports:
+      - '127.0.0.1:3800:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, 'fetch("http://127.0.0.1:3000/api/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))']
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 90s
+volumes:
+  database:

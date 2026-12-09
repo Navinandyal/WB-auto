@@ -168,7 +168,7 @@ class _AdminPackagesScreenState extends ConsumerState<AdminPackagesScreen> {
                           children: [
                             Row(
                               children: [
-                                const Icon(Icons.business_outlined, size: 28),
+                                Container(padding:const EdgeInsets.all(11),decoration:BoxDecoration(color:Theme.of(context).colorScheme.primary.withOpacity(.10),borderRadius:BorderRadius.circular(14)),child:Icon(Icons.business_outlined,size:26,color:Theme.of(context).colorScheme.primary)),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Text(
@@ -230,7 +230,7 @@ class _AdminPackagesScreenState extends ConsumerState<AdminPackagesScreen> {
     children: [
       Text(
         _money(p['pricePaise']),
-        style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+        style: TextStyle(fontSize: 28, fontWeight: FontWeight.w900,color:adminAccentInk(context)),
       ),
       const SizedBox(height: 5),
       Text(

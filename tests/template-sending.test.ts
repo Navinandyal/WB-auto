@@ -148,7 +148,7 @@ for(const format of ['VIDEO','DOCUMENT']) {
   test(`${format} expired or wrong-account attachment fails before sending`,async()=>{
     const original=globalThis.fetch;const calls:string[]=[];
     globalThis.fetch=async(url,init)=>{calls.push(String(url));assert.notEqual(init?.method,'POST');assert.equal(new URL(String(url)).searchParams.get('phone_number_id'),'123');return response({error:{message:'expired media'}},404);};
-    try {const result=await WhatsAppService.sendTemplateMessage({...base,variables:{__header_media_id:'123456789'},templateComponents:[{type:'HEADER',format},{type:'BODY',text:'Full message'}]});assert.equal(result.success,false);assert.equal(result.errorCode,'MEDIA_UNAVAILABLE');assert.equal(calls.length,1);}
+    try {const result=await WhatsAppService.sendTemplateMessage({...base,variables:{__header_media_id:'987654321'},templateComponents:[{type:'HEADER',format},{type:'BODY',text:'Full message'}]});assert.equal(result.success,false);assert.equal(result.errorCode,'MEDIA_UNAVAILABLE');assert.equal(calls.length,1);}
     finally{globalThis.fetch=original;}
   });
 }
@@ -163,8 +163,8 @@ test('a document preview URL cannot bypass upload verification',async()=>{
 });
 
 test('media from the wrong content type is rejected before a template send',async()=>{
-  const original=globalThis.fetch;globalThis.fetch=async()=>response({id:'123456789',mime_type:'image/png'});
-  try {const result=await WhatsAppService.sendTemplateMessage({...base,variables:{__header_media_id:'123456789'},templateComponents:[{type:'HEADER',format:'DOCUMENT'}]});assert.equal(result.errorCode,'MEDIA_TYPE_MISMATCH');}
+  const original=globalThis.fetch;globalThis.fetch=async()=>response({id:'987654322',mime_type:'image/png'});
+  try {const result=await WhatsAppService.sendTemplateMessage({...base,variables:{__header_media_id:'987654322'},templateComponents:[{type:'HEADER',format:'DOCUMENT'}]});assert.equal(result.errorCode,'MEDIA_TYPE_MISMATCH');}
   finally{globalThis.fetch=original;}
 });
 

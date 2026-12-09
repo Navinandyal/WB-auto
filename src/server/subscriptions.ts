@@ -60,15 +60,15 @@ export async function getPackageAccessSummary(userId: number, database: Subscrip
     startsAt: userSubscriptions.startsAt,
     endsAt: userSubscriptions.endsAt,
     createdAt: userSubscriptions.createdAt,
-    name: subscriptionPackages.name,
+    name: sql<string>`COALESCE(${userSubscriptions.packageSnapshot}->>'name',${subscriptionPackages.name})`,
     description: subscriptionPackages.description,
-    packageType: subscriptionPackages.packageType,
+    packageType: sql<string>`COALESCE(${userSubscriptions.packageSnapshot}->>'packageType',${subscriptionPackages.packageType})`,
     benefits: subscriptionPackages.benefits,
     messageLimit: userSubscriptions.messageLimitSnapshot,
-    contactLimit: subscriptionPackages.contactLimit,
-    automationLimit: subscriptionPackages.automationLimit,
+    contactLimit: sql<number>`COALESCE((${userSubscriptions.packageSnapshot}->>'contactLimit')::int,${subscriptionPackages.contactLimit})`,
+    automationLimit: sql<number>`COALESCE((${userSubscriptions.packageSnapshot}->>'automationLimit')::int,${subscriptionPackages.automationLimit})`,
     pricePaise: userSubscriptions.pricePaiseSnapshot,
-    durationMonths: subscriptionPackages.durationMonths,
+    durationMonths: sql<number>`COALESCE((${userSubscriptions.packageSnapshot}->>'durationMonths')::int,${subscriptionPackages.durationMonths})`,
   }).from(userSubscriptions)
     .innerJoin(subscriptionPackages, eq(userSubscriptions.packageId, subscriptionPackages.id))
     .where(eq(userSubscriptions.userId, userId))
@@ -178,8 +178,8 @@ export async function assertContactCapacity(userId: number, requestedNewContacts
   return summary;
 }
 
-export async function assertAutomationCapacity(userId: number, requested = 1) {
-  const summary = await requirePackageForAction(userId);
+export async function assertAutomationCapacity(userId: number, requested = 1, database: SubscriptionDatabase = db) {
+  const summary = await requirePackageForAction(userId,database);
   if (summary.automationLimit > 0 && summary.automationsUsed + requested > summary.automationLimit) {
     const over = summary.automationsUsed + requested - summary.automationLimit;
     const err: any = new Error(`Automation limit exceeded by ${over}. Your package allows ${summary.automationLimit} active automations.`);

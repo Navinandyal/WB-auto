@@ -152,7 +152,7 @@ class _DeviceContactsPanelState extends ConsumerState<DeviceContactsPanel> {
               'rows': [row],
             },
           );
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
       ref.invalidate(contactGroupsProvider);
       if (mounted)
         showAppMessage(
@@ -194,7 +194,7 @@ class _DeviceContactsPanelState extends ConsumerState<DeviceContactsPanel> {
               if (groupName != null) 'createGroupName': groupName!.trim(),
             },
           );
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
       ref.invalidate(contactGroupsProvider);
       if (!mounted) return;
       final map = response is Map ? response : const {};

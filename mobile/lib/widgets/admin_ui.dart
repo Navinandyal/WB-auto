@@ -7,187 +7,87 @@ import 'whatsapp_message_preview.dart';
 
 const adminInk = Color(0xFF163653);
 const adminMuted = Color(0xFF64778B);
+Color adminAccentInk(BuildContext context)=>Color.lerp(Theme.of(context).colorScheme.primary,Theme.of(context).colorScheme.onSurface,.28)!;
+Color adminOnAccent(BuildContext context)=>ThemeData.estimateBrightnessForColor(Theme.of(context).colorScheme.primary)==Brightness.light?Colors.black87:Colors.white;
 
 class AdminHeader extends StatelessWidget {
-  const AdminHeader(
-    this.title,
-    this.subtitle, {
-    super.key,
-    this.icon = Icons.space_dashboard_outlined,
-    this.action,
-  });
+  const AdminHeader(this.title, this.subtitle, {super.key, this.icon=Icons.home_rounded, this.action});
   final String title, subtitle;
   final IconData icon;
   final Widget? action;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                icon,
-                color: Theme.of(context).colorScheme.onPrimaryContainer,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                title,
-                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Text(
-          subtitle,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyMedium?.copyWith(color: adminMuted, height: 1.4),
-        ),
-        if (action != null) ...[const SizedBox(height: 12), action!],
-      ],
-    ),
-  );
+  Widget build(BuildContext context) {
+    final scheme=Theme.of(context).colorScheme;
+    return Padding(
+      padding:const EdgeInsets.only(bottom:16),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(title,style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,color:scheme.onSurface)),
+        if(action!=null)...[const SizedBox(height:10),action!],
+      ]),
+    );
+  }
 }
 
 class AdminPanel extends StatelessWidget {
-  const AdminPanel({
-    super.key,
-    required this.title,
-    required this.children,
-    this.trailing,
-  });
+  const AdminPanel({super.key,required this.title,required this.children,this.trailing});
   final String title;
   final List<Widget> children;
   final Widget? trailing;
   @override
   Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 16),
-    child: Padding(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 17,
-                  ),
-                ),
-              ),
-              if (trailing != null) trailing!,
-            ],
-          ),
-          const SizedBox(height: 14),
-          ...children,
-        ],
-      ),
-    ),
+    margin:const EdgeInsets.only(bottom:16),
+    child:Padding(padding:const EdgeInsets.all(18),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[Container(width:4,height:22,decoration:BoxDecoration(color:Theme.of(context).colorScheme.primary,borderRadius:BorderRadius.circular(4))),
+        const SizedBox(width:10),Expanded(child:Text(title,style:const TextStyle(fontWeight:FontWeight.w900,fontSize:17))),if(trailing!=null)trailing!]),
+      const SizedBox(height:16),...children,
+    ])),
   );
 }
 
 class AdminMetrics extends StatelessWidget {
-  const AdminMetrics(this.values, {super.key});
-  final Map<String, dynamic> values;
+  const AdminMetrics(this.values,{super.key,this.actions=const {}});
+  final Map<String,dynamic> values;
+  final Map<String,VoidCallback> actions;
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (c, constraints) => Wrap(
-      spacing: 10,
-      runSpacing: 10,
-      children: values.entries
-          .map(
-            (e) => SizedBox(
-              width: (constraints.maxWidth - 10) / 2,
-              child: Card(
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${e.value}',
-                        style: Theme.of(context).textTheme.headlineMedium
-                            ?.copyWith(fontWeight: FontWeight.w800),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        e.key,
-                        style: const TextStyle(color: adminMuted, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          )
-          .toList(),
-    ),
-  );
+  Widget build(BuildContext context) => LayoutBuilder(builder:(context,constraints){
+    final scheme=Theme.of(context).colorScheme;
+    final columns=constraints.maxWidth>=760?4:2;
+    return Wrap(spacing:10,runSpacing:10,children:values.entries.map((entry){
+      final action=actions[entry.key];
+      final icon=entry.key.toLowerCase().contains('contact')?Icons.people_outline_rounded:
+        entry.key.toLowerCase().contains('business')?Icons.business_outlined:
+        entry.key.toLowerCase().contains('failed')?Icons.error_outline_rounded:
+        entry.key.toLowerCase().contains('sent')?Icons.done_all_rounded:Icons.insights_rounded;
+      return SizedBox(width:(constraints.maxWidth-(columns-1)*10)/columns,child:Material(
+        color:Color.alphaBlend(scheme.primary.withOpacity(.06),scheme.surface),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(18),side:BorderSide(color:scheme.primary.withOpacity(.12))),
+        child:InkWell(onTap:action,borderRadius:BorderRadius.circular(18),child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Row(children:[Icon(icon,color:scheme.primary,size:21),const Spacer(),if(action!=null)Icon(Icons.arrow_outward_rounded,size:17,color:scheme.primary)]),
+          const SizedBox(height:12),Text('${entry.value}',style:Theme.of(context).textTheme.headlineSmall?.copyWith(color:adminAccentInk(context),fontWeight:FontWeight.w900)),
+          const SizedBox(height:5),Text(entry.key,style:TextStyle(color:scheme.onSurfaceVariant,fontSize:12,height:1.3)),
+        ]))),
+      ));
+    }).toList());
+  });
 }
 
 class AdminBadge extends StatelessWidget {
-  const AdminBadge(this.value, {super.key});
+  const AdminBadge(this.value,{super.key});
   final String value;
   @override
-  Widget build(BuildContext context) {
-    final color =
-        [
-          'ACTIVE',
-          'APPROVED',
-          'SENT',
-          'DELIVERED',
-          'READ',
-          'CONNECTED',
-          'OPT-IN',
-          'AVAILABLE',
-        ].contains(value.toUpperCase())
-        ? const Color(0xFF087B60)
-        : [
-            'FAILED',
-            'REJECTED',
-            'SUSPENDED',
-            'CANCELLED',
-            'NO OPT-IN',
-          ].contains(value.toUpperCase())
-        ? const Color(0xFFB94343)
-        : const Color(0xFF986409);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: .09),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        adminLabel(value),
-        style: TextStyle(
-          fontSize: 10,
-          color: color,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
-    );
+  Widget build(BuildContext context){
+    final scheme=Theme.of(context).colorScheme;
+    final negative=['FAILED','REJECTED','SUSPENDED','CANCELLED','NO OPT-IN'].contains(value.toUpperCase());
+    final color=negative?scheme.error:adminAccentInk(context);
+    return Semantics(label:value.toUpperCase()=='SUPER ADMIN'?'Role: Super administrator':null,
+      child:Container(padding:const EdgeInsets.symmetric(horizontal:10,vertical:7),
+        decoration:BoxDecoration(color:color.withOpacity(.09),border:Border.all(color:color.withOpacity(.12)),borderRadius:BorderRadius.circular(9)),
+        child:Text(adminLabel(value),style:TextStyle(fontSize:10,color:color,fontWeight:FontWeight.w800))));
   }
 }
 
 String adminLabel(String value) =>
-    value == 'PENDING_APPROVAL' || value == 'PENDING'
+    value == 'PENDING_APPROVAL'
     ? 'Processing'
     : value == 'ALL'
     ? 'All'
@@ -208,7 +108,9 @@ class AdminStatusTabs extends StatelessWidget {
     required this.values,
     required this.selected,
     required this.onChanged,
+    this.labels = const {},
   });
+  final Map<String,String> labels;
   final List<String> values;
   final String selected;
   final ValueChanged<String> onChanged;
@@ -221,7 +123,7 @@ class AdminStatusTabs extends StatelessWidget {
             (v) => Padding(
               padding: const EdgeInsets.only(right: 8),
               child: ChoiceChip(
-                label: Text(adminLabel(v)),
+                label: Text(labels[v] ?? adminLabel(v)),
                 selected: selected == v,
                 onSelected: (_) => onChanged(v),
               ),

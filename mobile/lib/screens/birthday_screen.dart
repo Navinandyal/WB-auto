@@ -247,8 +247,7 @@ class _BirthdayScreenState extends ConsumerState<BirthdayScreen> {
       if (!mounted) return;
       await Navigator.push(
         context,
-        MaterialPageRoute(
-          builder: (_) => CreateAutomationScreen(
+        MaterialPageRoute(settings: const RouteSettings(name: '/send-message'), builder: (_) => CreateAutomationScreen(
             initialMode: 1,
             preferredTemplateId: birthdays.isEmpty ? null : birthdays.first.id,
             preselectedContactIds: [id],

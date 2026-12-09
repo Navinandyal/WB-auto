@@ -32,7 +32,16 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
+    return Scaffold(
+      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
+      floatingActionButton: source == 2 ? FloatingActionButton.extended(
+        key: const ValueKey('create-contact-group'),
+        heroTag: 'contacts-create-group',
+        onPressed: _createGroup,
+        icon: const Icon(Icons.group_add_rounded),
+        label: const Text('Create Group'),
+      ) : null,
+      body: Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 10),
@@ -94,6 +103,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
         ),
         Expanded(child: _content()),
       ],
+      ),
     );
   }
 
@@ -125,7 +135,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
 
         return RefreshIndicator(
           onRefresh: () async {
-            ref.invalidate(contactsProvider);
+            ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
             ref.invalidate(contactGroupsProvider);
             await ref.read(contactsProvider.future);
           },
@@ -299,6 +309,20 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     );
   }
 
+  Future<void> _createGroup() async {
+    try { await GroupsScreen.editGroup(context, ref); }
+    catch (error) { if (mounted) showAppMessage(context, '$error', error: true); }
+  }
+
+  Future<void> _openGroup(ContactGroup group) async {
+    try {
+      await GroupsScreen.editGroup(context, ref, group);
+      if (mounted) ref.invalidate(contactGroupsProvider);
+    } catch (error) {
+      if (mounted) showAppMessage(context, '$error', error: true);
+    }
+  }
+
   Widget _groupsContent() {
     final async = ref.watch(contactGroupsProvider);
     return async.when(
@@ -364,9 +388,12 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               else
                 ...filtered.map(
                   (group) => Card(
+                    margin: const EdgeInsets.only(bottom: 12),
                     child: ListTile(
-                      leading: const CircleAvatar(
-                        child: Icon(Icons.groups_rounded),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      leading: CircleAvatar(radius: 25,
+                        backgroundColor: Theme.of(context).colorScheme.primary.withOpacity(.10),
+                        child: Icon(Icons.groups_rounded, color: Theme.of(context).colorScheme.primary),
                       ),
                       title: Text(
                         group.name,
@@ -395,11 +422,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                                   ? selectedGroupIds.remove(group.id)
                                   : selectedGroupIds.add(group.id),
                             )
-                          : Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) => const GroupsScreen(),
-                              ),
-                            ),
+                          : _openGroup(group),
                     ),
                   ),
                 ),
@@ -563,7 +586,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
       }
       if (!mounted) return;
       setState(() => selectedContactIds.clear());
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
       showAppMessage(context, '${ids.length} contact(s) deleted.');
     } catch (e) {
       if (mounted) showAppMessage(context, '$e', error: true);
@@ -611,7 +634,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => ContactEditorScreen(contact: contact)),
     );
-    if (changed == true) ref.invalidate(contactsProvider);
+    if (changed == true) { ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider); }
   }
 
   Future<void> _showDetails(Contact contact) async {
@@ -650,7 +673,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
     if (yes != true) return;
     try {
       await ref.read(apiClientProvider).delete('/api/contacts/${contact.id}');
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
     } catch (error) {
       if (mounted) showAppMessage(context, '$error', error: true);
     }
@@ -998,7 +1021,7 @@ class _ContactEditorScreenState extends ConsumerState<ContactEditorScreen> {
           : await ref
                 .read(apiClientProvider)
                 .put('/api/contacts/${widget.contact!.id}', data: payload);
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
       ref.invalidate(contactGroupsProvider);
       ref.invalidate(automationsProvider);
       ref.invalidate(birthdaysProvider);

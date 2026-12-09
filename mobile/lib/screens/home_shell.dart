@@ -1,3 +1,4 @@
+import '../core/send_navigation_observer.dart';
 import '../core/push_notification_service.dart';
 
 import 'dart:async';
@@ -16,7 +17,7 @@ import '../widgets/draft_exit_guard.dart';
 import 'dashboard_screen.dart';
 import 'contacts_screen.dart';
 import 'automations_screen.dart';
-import 'settings_screen.dart';
+import 'user_more_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
 import 'create_automation_screen.dart';
@@ -33,17 +34,22 @@ class _HomeShellState extends ConsumerState<HomeShell>
     with WidgetsBindingObserver {
   final editorExits = EditorExitController();
   int index = 0;
+  bool _sendActive = false;
+  late final SendNavigationObserver _sendObserver;
   final _contentNavigator = GlobalKey<NavigatorState>();
   final _pageIndex = ValueNotifier<int>(0);
+  final Set<int> _visitedTabs = {0};
   static const pages = <Widget>[
     DashboardScreen(),
     ContactsScreen(),
     AutomationsScreen(),
-    SettingsScreen(),
+    UserMoreScreen(),
   ];
 
   Timer? _liveTimer;
-  Timer? _contentTimer;
+  DateTime _lastContentRefresh = DateTime.now();
+  DateTime? _lastAccountRefresh;
+  DateTime? _lastReminderRefresh;
   bool _liveRefreshRunning = false;
   bool _notificationBaselineReady = false;
   int _lastShownNotificationId = 0;
@@ -51,15 +57,25 @@ class _HomeShellState extends ConsumerState<HomeShell>
   @override
   void initState() {
     super.initState();
+    _sendObserver = SendNavigationObserver((value) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _sendActive == value) return;
+        setState(() => _sendActive = value);
+        ref.read(scheduledPageVisibleProvider.notifier).state = !value && index == 2;
+      });
+    });
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _startLiveUpdates());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(scheduledPageVisibleProvider.notifier).state = false;
+      _startLiveUpdates();
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _liveTimer?.cancel();
-    _contentTimer?.cancel();
+
     PushNotificationService.refresh?.cancel();
     _pageIndex.dispose();
     super.dispose();
@@ -69,13 +85,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshLiveData());
-      _refreshContentData();
+      if (DateTime.now().difference(_lastContentRefresh).inMinutes >= 5) _refreshContentData();
     }
   }
 
   Future<void> _startLiveUpdates() async {
-    await NativeNotificationService.requestPermission();
-    await PushNotificationService.register(ref.read(apiClientProvider));
+    // Notification registration must not prevent account data from loading.
+    try {
+      await NativeNotificationService.requestPermission();
+      await PushNotificationService.register(ref.read(apiClientProvider));
+    } catch (_) {}
+    if (!mounted) return;
     final storage = ref.read(secureStorageProvider);
     final stored = await storage.read(
       key: 'greetsync_last_native_notification_id',
@@ -87,27 +107,36 @@ class _HomeShellState extends ConsumerState<HomeShell>
     }
 
     await _refreshLiveData();
-    _refreshContentData();
     _liveTimer = Timer.periodic(
-      const Duration(seconds: 8),
+      const Duration(seconds: 120),
       (_) => unawaited(_refreshLiveData()),
     );
-    _contentTimer = Timer.periodic(
-      const Duration(seconds: 25),
-      (_) => _refreshContentData(),
-    );
+
   }
 
   Future<void> _refreshLiveData() async {
-    if (!mounted || _liveRefreshRunning) return;
+    if (!mounted || _liveRefreshRunning || WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
     _liveRefreshRunning = true;
     try {
       final notificationsFuture = ref.refresh(notificationsProvider.future);
-      final automationsFuture = ref.refresh(automationsProvider.future);
-      ref.invalidate(dashboardProvider);
-      ref.invalidate(billingProvider);
-      ref.invalidate(accountStatusProvider);
-      ref.invalidate(birthdaysProvider);
+      // Inspect only visible tabs. Reading an uninitialized FutureProvider
+      // merely to check hasError starts its request (including contact photos).
+      if (index == 2 && ref.read(automationsProvider).hasError) ref.invalidate(automationsProvider);
+      if (index == 1 && ref.read(contactsProvider).hasError) {
+        ref.invalidate(contactsProvider);
+        ref.invalidate(sendingContactsProvider);
+      }
+      final refreshReminders = _lastReminderRefresh == null || DateTime.now().difference(_lastReminderRefresh!).inMinutes >= 10;
+      final automationsFuture = refreshReminders ? ref.refresh(scheduledRemindersProvider.future) : ref.read(scheduledRemindersProvider.future);
+      if (refreshReminders) _lastReminderRefresh = DateTime.now();
+      if (index == 0 && (_contentNavigator.currentState?.canPop() != true)) {
+        ref.invalidate(dashboardProvider);
+      }
+      if (_lastAccountRefresh == null || DateTime.now().difference(_lastAccountRefresh!).inMinutes >= 10) {
+        _lastAccountRefresh = DateTime.now();
+        ref.invalidate(billingProvider);
+        ref.invalidate(accountStatusProvider);
+      }
 
       try {
         await _processNotifications(await notificationsFuture);
@@ -122,7 +151,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
 
   void _refreshContentData() {
     if (!mounted) return;
+    _lastContentRefresh = DateTime.now();
     ref.invalidate(contactsProvider);
+    ref.invalidate(sendingContactsProvider);
     ref.invalidate(contactGroupsProvider);
     ref.invalidate(templatesProvider);
     ref.invalidate(templateSuggestionsProvider);
@@ -180,6 +211,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
       );
       return;
     }
+    final storage = ref.read(secureStorageProvider);
+    final saved = await storage.read(key: 'greetsync_android_reminder_ids') ?? '';
+    final previousIds = saved.split(',').map(int.tryParse).whereType<int>().toSet();
+    final nextIds = automations.where((a) => a.status == 'SCHEDULED' && a.scheduledAt.isAfter(now)).map((a) => 200000 + a.id).toSet();
+    for (final id in previousIds.difference(nextIds)) { await NativeNotificationService.cancel(id); }
     for (final automation in automations) {
       final nativeId = 200000 + automation.id;
       final scheduled = automation.scheduledAt.toLocal();
@@ -195,6 +231,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
         await NativeNotificationService.cancel(nativeId);
       }
     }
+    await storage.write(key: 'greetsync_android_reminder_ids', value: nextIds.join(','));
   }
 
   bool _activePackage(AsyncValue<Map<String, dynamic>> billing) {
@@ -212,11 +249,13 @@ class _HomeShellState extends ConsumerState<HomeShell>
     await editorExits.allowEditorPops();
     if (!mounted) return;
     _contentNavigator.currentState?.popUntil((route) => route.isFirst);
+    if (target == 2) ref.invalidate(automationSummaryProvider);
+    ref.read(scheduledPageVisibleProvider.notifier).state = target == 2;
     setState(() => index = target);
     _pageIndex.value = target;
   }
 
-  Future<Object?> _openScreen(Widget screen) async {
+  Future<Object?> _openScreen(Widget screen, {bool send = false}) async {
     if (editorExits.hasEditors) {
       if (!await editorExits.prepareNavigation() || !mounted) return null;
       await editorExits.allowEditorPops();
@@ -225,17 +264,23 @@ class _HomeShellState extends ConsumerState<HomeShell>
     }
     if (!mounted) return null;
     return _contentNavigator.currentState!.push(
-      MaterialPageRoute(builder: (_) => screen),
+      MaterialPageRoute(settings: RouteSettings(name: send ? '/send-message' : null), builder: (_) => screen),
     );
   }
 
   Future<void> _sendMessage(bool active) async {
     final value = await _openScreen(
       active ? const CreateAutomationScreen() : const BillingScreen(),
+      send: true,
     );
     if (value == true) {
       ref.invalidate(dashboardProvider);
-      ref.invalidate(automationsProvider);
+      if (mounted) {
+        _contentNavigator.currentState?.popUntil((route) => route.isFirst);
+        ref.read(scheduledPageVisibleProvider.notifier).state = true;
+        setState(() => index = 2);
+        _pageIndex.value = 2;
+      }
       ref.invalidate(billingProvider);
     }
   }
@@ -463,11 +508,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
                         _contentNavigator.currentState!.maybePop(result),
                     child: Navigator(
                       key: _contentNavigator,
+                      observers: [_sendObserver],
                       onGenerateRoute: (_) => MaterialPageRoute(
                         builder: (_) => ValueListenableBuilder<int>(
                           valueListenable: _pageIndex,
-                          builder: (_, page, __) =>
-                              IndexedStack(index: page, children: pages),
+                          builder: (_, page, __) {
+                            _visitedTabs.add(page);
+                            return IndexedStack(
+                              index: page,
+                              children: List<Widget>.generate(pages.length, (i) => _visitedTabs.contains(i) ? pages[i] : const SizedBox.shrink()),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -487,7 +538,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                   icon: Icons.home_outlined,
                   activeIcon: Icons.home_rounded,
                   label: 'Home',
-                  selected: index == 0,
+                  selected: !_sendActive && index == 0,
                   onTap: () => _select(0, active),
                 ),
               ),
@@ -496,7 +547,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                   icon: Icons.people_outline,
                   activeIcon: Icons.people,
                   label: 'Contacts',
-                  selected: index == 1,
+                  selected: !_sendActive && index == 1,
                   locked: !active,
                   onTap: () => _select(1, active),
                 ),
@@ -508,7 +559,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                     vertical: 7,
                   ),
                   child: Material(
-                    color: accent,
+                    color: _sendActive ? Color.lerp(accent, Colors.black, .28)! : accent,
                     borderRadius: BorderRadius.circular(14),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(14),
@@ -541,7 +592,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                   icon: Icons.message_outlined,
                   activeIcon: Icons.message_rounded,
                   label: 'Scheduled',
-                  selected: index == 2,
+                  selected: !_sendActive && index == 2,
                   locked: !active,
                   onTap: () => _select(2, active),
                 ),
@@ -551,7 +602,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
                   icon: Icons.grid_view_outlined,
                   activeIcon: Icons.grid_view_rounded,
                   label: 'More',
-                  selected: index == 3,
+                  selected: !_sendActive && index == 3,
                   onTap: () => _select(3, active),
                 ),
               ),

@@ -17,8 +17,8 @@ class ApiClient {
     _dio = Dio(
       BaseOptions(
         baseUrl: AppConfig.apiBaseUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 60),
+        connectTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 150),
         sendTimeout: const Duration(seconds: 30),
         headers: {'Accept': 'application/json'},
       ),
@@ -26,8 +26,8 @@ class ApiClient {
     _refreshDio = Dio(
       BaseOptions(
         baseUrl: AppConfig.apiBaseUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 20),
+        connectTimeout: const Duration(seconds: 30),
+        receiveTimeout: const Duration(seconds: 150),
         headers: {'Accept': 'application/json'},
       ),
     );
@@ -64,6 +64,13 @@ class ApiClient {
                 final response = await _dio.fetch(opts);
                 return handler.resolve(response);
               } catch (_) {}
+            } else if (_refreshTemporarilyUnavailable) {
+              return handler.reject(DioException(
+                requestOptions: error.requestOptions,
+                response: Response(requestOptions: error.requestOptions, statusCode: 503,
+                  data: {'error': 'Session verification is temporarily unavailable. Please try again shortly.'}),
+                type: DioExceptionType.badResponse,
+              ));
             }
           }
           handler.next(error);
@@ -75,16 +82,19 @@ class ApiClient {
   final FlutterSecureStorage _storage;
   late final Dio _dio;
   late final Dio _refreshDio;
-  bool _refreshing = false;
+  Future<bool>? _refreshPending;
+  bool _refreshTemporarilyUnavailable = false;
 
   Future<bool> _refreshAccessToken() async {
-    if (_refreshing) {
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      return (await _storage.read(key: 'access_token'))?.isNotEmpty == true;
-    }
+    return _refreshPending ??= _doRefreshAccessToken().whenComplete(() {
+      _refreshPending = null;
+    });
+  }
+
+  Future<bool> _doRefreshAccessToken() async {
+    _refreshTemporarilyUnavailable = false;
     final refresh = await _storage.read(key: 'refresh_token');
     if (refresh == null || refresh.isEmpty) return false;
-    _refreshing = true;
     try {
       final response = await _refreshDio.post(
         '/api/auth/refresh',
@@ -102,18 +112,52 @@ class ApiClient {
         );
         return true;
       }
-    } catch (_) {
+    } on DioException catch (error) {
+      // A sleeping backend or database outage does not revoke saved sessions.
+      if (error.response?.statusCode != 401 && error.response?.statusCode != 403) {
+        _refreshTemporarilyUnavailable = true;
+        return false;
+      }
       await _storage.delete(key: 'access_token');
       await _storage.delete(key: 'auth_token');
       await _storage.delete(key: 'refresh_token');
-    } finally {
-      _refreshing = false;
+    } catch (_) {
+      return false;
     }
     return false;
   }
 
-  Future<dynamic> get(String path, {Map<String, dynamic>? query}) =>
-      _request(() => _dio.get(path, queryParameters: query));
+  final Map<String, Future<dynamic>> _pendingReads = {};
+  DateTime? _unavailableUntil;
+  ApiException? _lastAvailabilityError;
+
+  Future<dynamic> get(String path, {Map<String, dynamic>? query}) async {
+    // One short availability cooldown prevents every screen retrying a suspended
+    // backend. It holds only an error, never another user's response data.
+    if (_unavailableUntil != null && DateTime.now().isBefore(_unavailableUntil!)) {
+      throw _lastAvailabilityError!;
+    }
+    // Coalesce only simultaneous GETs. No persisted cache can leak across users.
+    final token = await _storage.read(key: 'access_token') ?? await _storage.read(key: 'auth_token') ?? '';
+    final key = '$token:$path:${query.toString()}';
+    final existing = _pendingReads[key];
+    if (existing != null) return existing;
+    final request = _readWithAvailabilityGuard(path, query);
+    _pendingReads[key] = request;
+    try { return await request; }
+    finally { if (identical(_pendingReads[key], request)) _pendingReads.remove(key); }
+  }
+
+  Future<dynamic> _readWithAvailabilityGuard(String path, Map<String, dynamic>? query) async {
+    try { return await _request(() => _dio.get(path, queryParameters: query)); }
+    on ApiException catch (error) {
+      if (![502, 503, 504].contains(error.statusCode)) rethrow;
+      _unavailableUntil = DateTime.now().add(const Duration(seconds: 30));
+      _lastAvailabilityError = error;
+      rethrow;
+    }
+  }
+
   Future<dynamic> post(String path, {Object? data}) =>
       _request(() => _dio.post(path, data: data));
   Future<dynamic> put(String path, {Object? data}) =>
@@ -124,12 +168,24 @@ class ApiClient {
       _request(() => _dio.delete(path, data: data));
 
   Future<dynamic> _request(Future<Response<dynamic>> Function() fn) async {
+    if (AppConfig.apiBaseUrl.trim().isEmpty) {
+      throw ApiException(AppConfig.connectionErrorMessage(
+        backendUrl: '', debug: kDebugMode), code: 'BACKEND_URL_MISSING');
+    }
     try {
       final response = await fn();
+      if (response.data is String && (response.data as String).trimLeft().startsWith('<')) {
+        throw ApiException('GreetSync is starting. Please try again shortly.', statusCode: 503, code: 'SERVER_STARTING');
+      }
+      _unavailableUntil = null;
+      _lastAvailabilityError = null;
       return response.data;
     } on DioException catch (e) {
       final data = e.response?.data;
-      var message = 'Unable to connect to the server.';
+      final status = e.response?.statusCode;
+      var message = status == null
+          ? 'Unable to connect to GreetSync. Check your connection and try again.'
+          : 'GreetSync request failed (HTTP $status). Please try again.';
       String? code;
       if (data is Map) {
         if (data['error'] != null)
@@ -137,6 +193,8 @@ class ApiClient {
         else if (data['message'] != null)
           message = data['message'].toString();
         code = data['code']?.toString();
+      } else if ([502, 503, 504].contains(status)) {
+        message = 'GreetSync is starting or temporarily unavailable. Please try again shortly.';
       }
       if (e.type == DioExceptionType.connectionTimeout ||
           e.type == DioExceptionType.receiveTimeout ||
@@ -150,6 +208,8 @@ class ApiClient {
           (data == null || data is! Map)) {
         message = 'Your session has expired. Please sign in again.';
       }
+      final reference = e.response?.headers.value('x-greetsync-request-id');
+      if (status != null && status >= 500 && reference != null) message = '$message Reference: $reference';
       throw ApiException(
         message,
         statusCode: e.response?.statusCode,

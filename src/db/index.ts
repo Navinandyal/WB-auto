@@ -1,3 +1,4 @@
+import {hasPreparedSchema} from './prepared-schema.ts';
 import { protectSupabaseTables } from '../server/supabase-access.ts';
 // Database pool and Drizzle client initialization
 import * as dotenv from 'dotenv';
@@ -16,6 +17,7 @@ const { Pool } = pg;
 
 // Connection health tracking for resilient local fallback
 export let isDatabaseConnected = false;
+export function markDatabaseAvailable() { isDatabaseConnected = true; }
 
 // Add global connection pool caching to persist across hot-reloads
 declare global {
@@ -41,8 +43,8 @@ export const createPool = () => {
       global._postgresPool = new Pool({
         connectionString,
         ssl: isLocal || sslDisabled ? false : { rejectUnauthorized: false },
-        max: 10,
-        connectionTimeoutMillis: 10000,
+        max: 4,
+        connectionTimeoutMillis: 20000,
         idleTimeoutMillis: 30000,
       });
     } else {
@@ -86,6 +88,14 @@ export const pool = createPool();
 
 export const db = drizzle(pool, { schema });
 
+// A failed idle socket is not permanent database unavailability. Probe on the
+// next auth/health request; never rerun schema DDL or seed users to reconnect.
+export async function checkDatabaseConnection(): Promise<boolean> {
+  try { await pool.query({text:'SELECT 1',query_timeout:10000} as any); isDatabaseConnected=true; return true; }
+  catch { isDatabaseConnected=false; return false; }
+}
+
+
 /**
  * Automatically ensures all required tables exist when starting up.
  * Enables seamless local device execution with zero manual migration steps.
@@ -94,6 +104,11 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
   try {
     const client = await pool.connect();
     try {
+      if(await hasPreparedSchema(client)){
+        isDatabaseConnected=true;
+        console.log('[Database] Prepared schema verified; startup DDL skipped.');
+        return true;
+      }
       await client.query(`
         CREATE TABLE IF NOT EXISTS users (
           id SERIAL PRIMARY KEY,
@@ -140,6 +155,7 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
           used_at TIMESTAMP,
           created_at TIMESTAMP DEFAULT NOW()
         );
+        ALTER TABLE password_reset_requests ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
         CREATE INDEX IF NOT EXISTS password_reset_requests_user_idx ON password_reset_requests(user_id);
         CREATE TABLE IF NOT EXISTS refresh_sessions (
           id SERIAL PRIMARY KEY,
@@ -354,6 +370,9 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
           executed_at TIMESTAMP DEFAULT NOW()
         );
         CREATE INDEX IF NOT EXISTS contacts_owner_phone_idx ON contacts(owner_user_id, phone);
+        CREATE INDEX IF NOT EXISTS automations_owner_feed_idx ON automations(owner_user_id,id DESC);
+        CREATE INDEX IF NOT EXISTS automations_owner_claim_idx ON automations(owner_user_id,locked_at DESC NULLS LAST);
+        CREATE INDEX IF NOT EXISTS automations_owner_due_idx ON automations(owner_user_id,status,scheduled_at,id);
         CREATE INDEX IF NOT EXISTS automations_status_schedule_idx ON automations(status, scheduled_at);
         CREATE INDEX IF NOT EXISTS messages_owner_created_idx ON messages(owner_user_id, created_at);
         CREATE INDEX IF NOT EXISTS templates_owner_status_idx ON message_templates(owner_user_id, status);
@@ -403,6 +422,37 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
         CREATE INDEX IF NOT EXISTS subscription_packages_active_idx ON subscription_packages(is_active, package_type);
         CREATE INDEX IF NOT EXISTS user_subscriptions_user_status_idx ON user_subscriptions(user_id, status);
         CREATE INDEX IF NOT EXISTS user_subscriptions_end_idx ON user_subscriptions(ends_at);
+        ALTER TABLE user_subscriptions ADD COLUMN IF NOT EXISTS package_snapshot JSONB;
+        CREATE TABLE IF NOT EXISTS billing_gateway_settings (
+          id INTEGER PRIMARY KEY CHECK(id=1), key_id TEXT NOT NULL,
+          key_secret_encrypted TEXT NOT NULL, webhook_secret_encrypted TEXT NOT NULL,
+          cycles INTEGER NOT NULL DEFAULT 12 CHECK(cycles BETWEEN 1 AND 120),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS billing_checkouts (
+          id TEXT PRIMARY KEY, owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          package_id INTEGER NOT NULL REFERENCES subscription_packages(id) ON DELETE RESTRICT,
+          request_key TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('ONCE','AUTOPAY')),
+          snapshot JSONB NOT NULL, status TEXT NOT NULL DEFAULT 'CREATING',
+          gateway_key_id TEXT NOT NULL, order_id TEXT UNIQUE, subscription_id TEXT UNIQUE, plan_id TEXT,
+          token_hash TEXT, expires_at TIMESTAMPTZ, last_error TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          UNIQUE(owner_user_id,request_key)
+        );
+        CREATE INDEX IF NOT EXISTS billing_checkouts_owner_idx ON billing_checkouts(owner_user_id,created_at DESC);
+        CREATE TABLE IF NOT EXISTS billing_payments (
+          payment_id TEXT PRIMARY KEY, checkout_id TEXT NOT NULL REFERENCES billing_checkouts(id) ON DELETE CASCADE,
+          owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          amount_paise INTEGER NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL,
+          grant_id INTEGER REFERENCES user_subscriptions(id) ON DELETE SET NULL,
+          cycle_start TIMESTAMPTZ, cycle_end TIMESTAMPTZ, invoice_id TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS billing_invoice_unique_idx ON billing_payments(invoice_id) WHERE invoice_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS billing_payments_owner_idx ON billing_payments(owner_user_id,created_at DESC);
+        CREATE TABLE IF NOT EXISTS billing_webhook_events (
+          id TEXT PRIMARY KEY,event_type TEXT NOT NULL,processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         CREATE TABLE IF NOT EXISTS template_suggestions (
           id SERIAL PRIMARY KEY,
           created_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -436,6 +486,8 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
           id TEXT PRIMARY KEY, backup_sha256 TEXT NOT NULL, target_fingerprint TEXT NOT NULL,
           row_counts JSONB NOT NULL DEFAULT '{}'::jsonb, completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )`);
+        await client.query('ALTER TABLE public.greetsync_deployment_migrations ADD COLUMN IF NOT EXISTS schema_version TEXT');
+        await client.query('CREATE INDEX IF NOT EXISTS contacts_owner_name_idx ON public.contacts(owner_user_id,name,id)');
         await protectSupabaseTables(client);
       }
       isDatabaseConnected = true;
@@ -455,7 +507,7 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
         '  Production startup and scheduled sending remain stopped until the database is reachable.\n'
       );
     } else {
-      console.warn('[Database Note] PostgreSQL is offline or unreachable:', msg);
+      console.warn('[Database Note] Schema initialization failed:', msg);
     }
     return false;
   }

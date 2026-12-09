@@ -1,7 +1,8 @@
 {
   "provider": "render",
   "databaseProvider": "supabase",
-  "serviceId": "",
-  "backendUrl": "",
-  "customDomainVerified": false
+  "serviceId": "srv-dbdh44t9fdbs73b49jhg",
+  "backendUrl": "https://wb-auto-w6nv.onrender.com",
+  "customDomainVerified": false,
+  "lastCommit": "f42d6765b5baffaef0980adb01dd658ec47ab84b"
 }

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/ai_prompt_guide.dart';
+import '../core/template_category_advice.dart';
 import '../widgets/draft_exit_guard.dart';
 import '../models/models.dart';
 import '../providers/providers.dart';
@@ -30,7 +31,7 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _sync(silent: true));
+    // Load saved templates; the Sync button explicitly refreshes from Meta.
   }
 
   @override
@@ -271,16 +272,6 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
       children: [
         Container(
           padding: const EdgeInsets.all(13),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                Theme.of(context).colorScheme.primary.withOpacity(.12),
-                Theme.of(context).colorScheme.primary.withOpacity(.035),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: BusinessColors.line),
-          ),
           child: Wrap(
             alignment: WrapAlignment.spaceAround,
             spacing: 8,
@@ -378,10 +369,19 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
               padding: const EdgeInsets.only(bottom: 11),
               child: InkWell(
                 onTap: () async {
+                  MessageTemplate full;
+                  try {
+                    final data = await ref.read(apiClientProvider).get('/api/whatsapp/templates/${template.id}');
+                    full = MessageTemplate.fromJson((data as Map).cast<String, dynamic>());
+                  } catch (error) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+                    return;
+                  }
+                  if (!mounted) return;
                   final changed = await Navigator.push<bool>(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => TemplateDetailsScreen(template: template),
+                      builder: (_) => TemplateDetailsScreen(template: full),
                     ),
                   );
                   if (changed == true) ref.invalidate(templatesProvider);
@@ -488,8 +488,7 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
                             TextButton.icon(
                               onPressed: () => Navigator.push(
                                 context,
-                                MaterialPageRoute(
-                                  builder: (_) => CreateAutomationScreen(
+                                MaterialPageRoute(settings: const RouteSettings(name: '/send-message'), builder: (_) => CreateAutomationScreen(
                                     initialMode: 1,
                                     preferredTemplateId: template.id,
                                   ),
@@ -537,6 +536,16 @@ class _TemplatesScreenState extends ConsumerState<TemplatesScreen> {
     bool aiMode = false,
     bool duplicate = false,
   }) async {
+    if (existing != null) {
+      try {
+        final data = await ref.read(apiClientProvider).get('/api/whatsapp/templates/${existing.id}');
+        existing = MessageTemplate.fromJson((data as Map).cast<String, dynamic>());
+      } catch (error) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$error')));
+        return;
+      }
+      if (!mounted) return;
+    }
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -744,8 +753,7 @@ class TemplateDetailsScreen extends ConsumerWidget {
             FilledButton.icon(
               onPressed: () => Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => CreateAutomationScreen(
+                MaterialPageRoute(settings: const RouteSettings(name: '/send-message'), builder: (_) => CreateAutomationScreen(
                     initialMode: 1,
                     preferredTemplateId: template.id,
                   ),
@@ -3043,16 +3051,7 @@ class _CreateTemplateScreenState extends ConsumerState<CreateTemplateScreen> {
     FocusScope.of(context).unfocus();
     bool acknowledged = false;
     try {
-      final result = await ref
-          .read(apiClientProvider)
-          .post(
-            '/api/whatsapp/templates/category-check',
-            data: {
-              'category': category,
-              'body': body.text,
-              'buttons': buttons.map((b) => b.toMap()).toList(),
-            },
-          );
+      final Map<String, dynamic> result = {'advice': templateCategoryAdvice(category, body.text, buttons.map((b) => b.toMap()).toList())};
       if (!mounted) return;
       if (result is Map && result['advice'] is Map) {
         final choice = await showDialog<String>(

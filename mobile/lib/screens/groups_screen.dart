@@ -18,7 +18,7 @@ class GroupsScreen extends ConsumerStatefulWidget {
     WidgetRef ref, [
     ContactGroup? group,
   ]) async {
-    final contacts = await ref.read(contactsProvider.future);
+    final contacts = await ref.read(sendingContactsProvider.future);
     if (!context.mounted) return;
 
     final name = TextEditingController(text: group?.name ?? '');
@@ -38,12 +38,17 @@ class GroupsScreen extends ConsumerStatefulWidget {
     if (!context.mounted) return;
 
     var saving = false;
+    var contactQuery = '';
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text(group == null ? 'Create Group' : 'Edit Group'),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: Row(children: [
+            Icon(Icons.group_add_rounded, color: Theme.of(dialogContext).colorScheme.primary), const SizedBox(width: 10),
+            Expanded(child: Text(group == null ? 'Create Group' : 'Edit Group')),
+          ]),
           content: SizedBox(
             width: 430,
             child: SingleChildScrollView(
@@ -73,24 +78,26 @@ class GroupsScreen extends ConsumerStatefulWidget {
                     ],
                   ),
                   const SizedBox(height: 5),
-                  ...contacts.map(
-                    (contact) => CheckboxListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      value: selected.contains(contact.id),
-                      title: Text(contact.name),
-                      subtitle: Text(contact.phone),
-                      onChanged: saving
-                          ? null
-                          : (value) => setDialogState(() {
-                                if (value == true) {
-                                  selected.add(contact.id);
-                                } else {
-                                  selected.remove(contact.id);
-                                }
-                              }),
-                    ),
-                  ),
+                  const SizedBox(height: 10),
+                  TextField(onChanged: (value) => setDialogState(() => contactQuery = value.trim().toLowerCase()),
+                    decoration: const InputDecoration(hintText: 'Search name or number', prefixIcon: Icon(Icons.search_rounded))),
+                  const SizedBox(height: 10),
+                  SizedBox(height: 250, child: Builder(builder: (context) {
+                    final matches = contacts.where((c) => contactQuery.isEmpty || c.name.toLowerCase().contains(contactQuery) || c.phone.contains(contactQuery)).toList();
+                    if (matches.isEmpty) return const Center(child: Text('No matching contacts'));
+                    return ListView.builder(itemCount: matches.length, itemBuilder: (context, index) {
+                      final contact = matches[index];
+                      return CheckboxListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        value: selected.contains(contact.id),
+                        title: Text(contact.name, style: const TextStyle(fontWeight: FontWeight.w700)), subtitle: Text(contact.phone),
+                        onChanged: saving ? null : (value) => setDialogState(() {
+                          if (value == true) { selected.add(contact.id); } else { selected.remove(contact.id); }
+                        }),
+                      );
+                    });
+                  })),
                 ],
               ),
             ),
@@ -122,7 +129,7 @@ class GroupsScreen extends ConsumerStatefulWidget {
                           await ref.read(apiClientProvider).put('/api/contact-groups/${group.id}', data: payload);
                         }
                         ref.invalidate(contactGroupsProvider);
-                        ref.invalidate(contactsProvider);
+                        ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
                         if (dialogContext.mounted) Navigator.pop(dialogContext);
                       } catch (error) {
                         if (dialogContext.mounted) {
@@ -308,7 +315,7 @@ class _GroupsScreenState extends ConsumerState<GroupsScreen> {
     try {
       await ref.read(apiClientProvider).delete('/api/contact-groups/${group.id}');
       ref.invalidate(contactGroupsProvider);
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
     } catch (error) {
       if (mounted) showAppMessage(context, '$error', error: true);
     }

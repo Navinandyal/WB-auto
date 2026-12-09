@@ -14,11 +14,11 @@ class AppConfig {
 
   static const privacyPolicyUrl = String.fromEnvironment(
     'PRIVACY_POLICY_URL',
-    defaultValue: '$apiBaseUrl/privacy-policy',
+    defaultValue: 'https://www.aikyamaisystems.com/products/greetsync/privacy-policy',
   );
   static const termsConditionsUrl = String.fromEnvironment(
     'TERMS_CONDITIONS_URL',
-    defaultValue: '$apiBaseUrl/terms-and-conditions',
+    defaultValue: 'https://www.aikyamaisystems.com/products/greetsync/terms-and-conditions',
   );
 
   static String connectionErrorMessage({
@@ -26,6 +26,10 @@ class AppConfig {
     bool debug = false,
     bool timedOut = false,
   }) {
+    if (debug && backendUrl.trim().isEmpty) {
+      return 'Backend URL is not configured. Run RUN_CHROME.cmd from the '
+          'project folder, or pass --dart-define=API_BASE_URL with your HTTPS backend.';
+    }
     final host = Uri.tryParse(backendUrl)?.host.toLowerCase();
     final local =
         host == 'localhost' ||

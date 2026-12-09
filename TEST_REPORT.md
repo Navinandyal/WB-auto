@@ -317,3 +317,90 @@ No actual database backup or Render/Supabase account credentials were provided. 
 Removed paid-only deployment guard; Blueprint now defaults to Free. Supabase Cron + pg_net wakes Render every 20 minutes using a purpose-specific token encrypted in Vault. Wake endpoint does not force/replay jobs; durable worker claims are unchanged. Setup installs the job only after exact deployed-release health verification and before publishing APK defaults/build.
 
 Validation: all 164 Node tests passed; TypeScript check and Vite/esbuild production build passed. Focused scheduler tests cover token rejection, Vault-only command contents, cold-start timeout, named-job setup, transaction rollback and failure redaction. Existing bulk/message/restore tests pass. Supabase extension installation/cron execution was not tested against a live hosted project; no hosting credentials were available. No native APK was built in this environment. APK version is 1.0.8+9.
+
+
+## Login/admin recovery update — 23 October 2026
+
+All 169 backend tests passed, including PostgreSQL fixtures for delivered reset requests, wrong/used codes, throttling, failed email invalidation, local admin-only password recovery, preserving business passwords, preserving the recovered admin password through repeated bootstrap, and readiness recovery after transient database errors. TypeScript and Vite/esbuild production build passed. Existing bulk-send/restore tests passed.
+
+Mobile Dart changes were reviewed but not compiled/analyzed with Flutter in this run. Windows scripts were checked for encoding/line endings and reviewed; no native Windows/Android execution took place. No live authentication attempt was made against a user's account; no production email was sent. Supabase platform Database/Storage health cannot be repaired or certified from source changes. ZIP contains source and recovery tools, no private configuration or newly built APK.
+
+
+## Data/template performance update — 23 October 2026
+
+All 172 backend tests passed. New coverage verifies that only a matching completed target/schema version skips runtime DDL, that the migration marker is repeatable and target-bound, and that production authentication recovers the stale database-offline flag after a successful read. Existing admin HTTP integration fixtures include the new availability dependency. TypeScript and Vite/esbuild backend production build passed.
+
+The public deployed health endpoint returned HTTP 200 during investigation. No protected production endpoint was replayed without a user session; no user password/token was requested. Mobile changes (local category advice, in-flight GET sharing, bounded GET retry and clearer error references) were reviewed but not compiled or exercised on a real phone here. No native Windows/APK build was run. No speed benchmark or live reset email delivery was measured. Password-reset provider settings remain required.
+
+
+## Scheduled visibility and pooler-egress update — 23 October 2026
+
+All 175 backend tests passed. New PostgreSQL fixtures verify that inline preview bytes are removed in SQL before transfer while original stored bytes, header handles, body/buttons and snapshot metadata remain; committed recipient rows retain real IDs/statuses; status-only queries isolate business owners and expose live status changes without payload bodies. Existing 200-recipient queue/replay/restart/failure coverage passes with the compact worker projection. TypeScript and Vite/esbuild production build passed.
+
+Mobile source now merges confirmed rows, routes the main Send result to Scheduled, resets filters, retains confirmed rows during failed refreshes, and uses foreground/tab-scoped status-only polling. Broad repeating data reloads were removed. These Dart/Riverpod changes were reviewed but not compiled or run on a phone here. No Windows/Flutter APK build or live bandwidth benchmark was performed. Supabase screenshot records historical egress, which source changes cannot erase. No business history/media is deleted.
+
+
+## Free-plan traffic and bulk-send update — 27 October 2026
+
+All 180 backend tests passed; TypeScript and production build passed. Added 200-send/one-metadata-check simulation, positive-only cache isolation/expiry/concurrency, safe bounded pre-send retry, small PostgreSQL projections with preserved 2 MB stored fields, and bounded read-only diagnostic-report tests. Existing queue replay, restart and partial-failure tests pass. Mobile polling/preview source was reviewed but not compiled or run here. No actual APK or live Meta send test was performed; no provider quota/suspension was reset.
+
+
+## Scaling update — 16 November 2026
+
+All 186 backend tests passed, TypeScript checking passed and the production build passed. New PostgreSQL/PGlite tests cover 2,000-recipient scheduling in 20 bounded statements, stable replay without duplicate quota, late-chunk transactional rollback, photo-free send projections, 50-row media-free history pages and owner isolation, stable keyset pages under new inserts, small read-only egress audit output, privacy-preserving route byte counters, fair selection across a 2,000-recipient backlog, and persisted rotation across 30 businesses. Existing 200-recipient drain/restart/overlapping-worker/failure tests pass with the actual worker selection query.
+
+Optional VPS Compose YAML parsed successfully and binds the API to loopback only, with no public database port and an explicit application profile. Docker runtime, server migration, DNS/TLS, native Flutter analysis/build, Android signing/install and real-device behavior were not available for validation here. No live 2,000-recipient send or concurrent production load benchmark was performed. No hosting/billing account or database contents were changed. R2/object-store media migration is recommended but not implemented.
+
+## Tech Provider Coexistence update — 24 November 2026
+
+This update preserves the existing Render/Supabase launcher and 2,000-recipient queue implementation. It adds transactional sender ownership checks across all connection writers, sender replacement protection, Coexistence-only legacy onboarding, five-field app webhook validation, durable one-time sync claims, reconnect ledger preservation, PARTNER_REMOVED routing, and disconnected-account send gating. Production onboarding defaults to Meta rather than manual POC credentials.
+
+New isolated PostgreSQL tests exercise two separate businesses, duplicate sender rejection, reconnect preservation, pre-request sync persistence, uncertain sync outcomes, expired windows, missing acknowledgements, replayed Business app echoes, phone-less event isolation, and nested WABA disconnect routing. The test adapter replaces advisory locks only; production SQL uses a transaction-scoped PostgreSQL lock.
+
+Validation: backend regression suite, TypeScript check and production backend/web build. See COEXISTENCE_TECH_PROVIDER_START_HERE.md for setup and mandatory device acceptance checks. Tests simulate Meta; no real WhatsApp number was connected and no real message was sent. Flutter analysis, Android APK build/signing and native device UI were not run in this environment. No prebuilt APK is included. This source version is Android 1.0.16+17, backend render-supabase-coexistence-20261124.
+
+## Login and Meta domain update — 24 November 2026
+
+Android source 1.0.17+18; backend render-supabase-login-20261124. Added exact-origin/loopback API CORS before database and auth checks, rejected arbitrary/null/lookalike origins, and retained readable CORS error responses. The new RUN_CHROME.cmd validates the configured HTTPS backend and preflight before Flutter launch. Missing API_BASE_URL now produces a configuration-specific error. Meta's no-authorization fallback explains the host-domain allowlist rather than assuming the owner cancelled.
+
+Focused CORS, password recovery and Facebook bridge tests: 22 passed. Full backend regression: 193 passed, zero failures. TypeScript checking and production Vite/esbuild build passed. Password recovery requires configured real email credentials; Meta's domain allowlist requires a change in the app owner's dashboard. No production credentials were accessed, no live account was reset, and no real reset email was sent. Windows PowerShell launcher, Flutter Chrome run and APK build were not executed here.
+
+
+## Circular login dependency correction — 24 November 2026
+
+Flutter source version 1.0.18+19. Removed authentication-controller invalidation of its dependent automationsProvider. That provider already watches authProvider and clears owner-specific state when the session changes. The reverse invalidation could throw CircularDependencyError after credentials had been accepted, blocking publication of the logged-in user. The shared cleanup path covers password login, biometric login, logout and account deactivation.
+
+Added three executable Flutter regression scenarios for cold login, an observed automation feed across logout and another business login, and invalid credentials. These Flutter tests have NOT been run here: no Flutter/Dart executable is installed in this environment. The backend and deployment scripts are unchanged; the previous release's 193 backend checks are historical validation, not a Flutter runtime test. No APK was built.
+
+## Web Meta launch correction — 26 November 2026
+
+Flutter source version 1.0.19+20. Removed dart:io Platform usage from the Embedded Signup screen. A browser-safe helper branches on kIsWeb and defaultTargetPlatform, checks the actual Android launch result, and falls back when Chrome/plugin support is missing. Four Flutter test groups are included for web hosts, Android fallback, desktop/popup failure and unsafe links. They were NOT run here because Flutter/Dart are unavailable. Static source review only; no live Meta or native build was performed. Backend code is unchanged. See COEXISTENCE_TESTING_GUIDE.md for Meta's sandbox limitations and real Coexistence testing.
+
+
+## Administrator-assisted one-time recovery — 26 November 2026
+
+Android source 1.0.20+21; backend render-supabase-recovery-20261126. New admin-only issuance requires explicit identity-verification confirmation. Temporary passwords expire after 20 minutes, are hashed in the existing recovery table, and can reset only the bound account once. Issuing a replacement invalidates previous credentials. Five incorrect guesses block the credential. Public Forgot Password shows administrator-contact instructions and accepts the temporary credential only to set a new permanent password. Email/SMS delivery handlers are not exposed by the current routes. Admin Business Details includes issuance and one-time display; user feedback uses toasts. Refresh and biometric credentials are revoked on reset; existing access JWTs retain normal expiry.
+
+Focused isolated PostgreSQL recovery tests: 3 passed. Full backend regression: 196 passed, zero failures. TypeScript checking and production Vite/esbuild build passed. Flutter UI delimiters reviewed; actual Flutter compilation/device tests were not run because Flutter/Dart are unavailable. No production account was reset, no email/SMS sent and no APK built here. See ADMIN_ASSISTED_RECOVERY.md for the workflow and deployment requirements.
+
+
+## Scheduled batch status and personalized preview update — 30 November 2026
+
+Mobile source 1.0.21+22; backend render-supabase-batch-preview-20261130. New owner-scoped aggregate batch summaries and filtered recipient pages provide full audience totals without fetching all message bodies. The composer checks every selected contact's personalized body, warns at exactly 1,024 characters and marks longer messages as invalid. Confirmation can record invalid recipients as FAILED while queuing valid recipients, with quota reserved only for valid jobs. A send-service guard blocks oversized bodies on older/direct paths before any Meta API request. Group-card taps open the editor directly.
+
+Complete backend suite: 199 passed. Focused bulk/queue/scaling/length suite after validation changes: 17 passed. Additional legacy ID compatibility test run: 3 passed. TypeScript and production backend builds passed. Flutter/Dart unavailable: added Flutter length tests are included but were not run; no native APK or physical WhatsApp/Coexistence test was performed. See BATCH_STATUS_PREVIEW_UPDATE.md.
+
+
+## Message Center UI, navigation and history update — 30 November 2026
+
+Mobile source 1.0.22+23; backend render-supabase-message-center-20261130. Always-visible Create Group action, searchable lightweight group selector, shared Message Center/batch styling, complete owner-scoped database totals, server-filtered history with an end-of-list +50 button, and composer-route navigation selection. Full backend suite: 199 passed; TypeScript and production build passed. New Flutter navigation/history regression tests are included but not run because Flutter/Dart are unavailable. No APK compilation, physical-device testing, or Windows Application Control policy changes were performed. See MESSAGE_CENTER_UI_UPDATE.md.
+
+
+## Manual credentials and floating Create Group — 30 November 2026
+
+Mobile source 1.0.23+24. Removed the debug-only condition hiding manual WhatsApp setup in release builds, retained the existing save/verification and Coexistence binding behavior, and moved Contacts → Groups creation to a bottom-right floating action above navigation. TypeScript checking passed. No backend code changed; Flutter compilation/device testing were unavailable. See MANUAL_WHATSAPP_AND_GROUP_BUTTON.md.
+
+
+## Admin refresh and bug-report fixes — 30 November 2026
+
+Mobile source 1.0.24+25; backend render-supabase-admin-refresh-20261130. Navigation is Home/Business/Template/Packages/More. Theme-derived admin components, official application branding, actionable dashboard/business metrics, dedicated avatar-to-profile routing, simplified settings and top-right business action menu. Scheduled monitor now separates accepted requests from confirmed Sent, exposes pending counts/filters and excludes inline media previews before PostgreSQL transfer. Shared name/email validators strengthen both form and backend checks without blacklisting valid subdomains. Complete backend suite: 202 passed. TypeScript and production build passed. Flutter/Dart unavailable: native UI tests, APK compilation and physical-device tests were not performed. See ADMIN_REFRESH_AND_BUG_FIXES.md for details and report caveats.

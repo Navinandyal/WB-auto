@@ -487,6 +487,16 @@ class Automation {
     ),
   );
 
+  Automation withDelivery(Map<String, dynamic> row) => Automation(
+    id: id, contactId: contactId, templateId: templateId, variables: variables,
+    scheduledAt: scheduledAt, timezone: timezone, status: '${row['status'] ?? status}',
+    executedAt: DateTime.tryParse('${row['executedAt'] ?? ''}') ?? executedAt,
+    errorMessage: row['errorMessage'] == null ? null : deliveryError(row['errorMessage']),
+    contactName: contactName, contactPhone: contactPhone, contactOptIn: contactOptIn,
+    templateName: templateName, templateLanguage: templateLanguage, templateStatus: templateStatus,
+    templateComponents: templateComponents,
+  );
+
   bool get sentNow => (variables['__send_now'] ?? '') == 'true';
 
   String get templateBody {

@@ -1,3 +1,5 @@
+import '../widgets/message_center_widgets.dart';
+import 'automation_batches_panel.dart';
 import '../core/delivery_error.dart';
 import 'dart:async';
 import '../widgets/whatsapp_message_preview.dart';
@@ -22,29 +24,47 @@ class AutomationsScreen extends ConsumerStatefulWidget {
 
 class _AutomationsScreenState extends ConsumerState<AutomationsScreen>
     with WidgetsBindingObserver {
-  String filter = 'ALL';
+  String get filter => ref.read(automationFilterProvider);
+  set filter(String value) => ref.read(automationFilterProvider.notifier).state = value;
   Timer? _statusTimer;
   bool _refreshing = false;
+  bool _showBatches = false;
+  bool _loadingMore = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _statusTimer = Timer.periodic(
-      const Duration(seconds: 10),
+      const Duration(seconds: 30),
       (_) => _refreshPending(),
     );
   }
 
   Future<void> _refreshPending() async {
     if (!mounted ||
-        _refreshing ||
+        !ref.read(scheduledPageVisibleProvider) ||
+        _refreshing || _showBatches ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
         ModalRoute.of(context)?.isCurrent != true)
       return;
-    final list = ref.read(automationsProvider).valueOrNull;
+    final feed = ref.read(automationsProvider);
+    if (feed.hasError) {
+      _refreshing = true;
+      try {
+        await ref.refresh(automationsProvider.future);
+      } catch (_) {
+        // Remain retryable on the next visible-screen tick.
+      } finally {
+        _refreshing = false;
+      }
+      return;
+    }
+    final list = feed.valueOrNull;
+    final totals = ref.read(automationSummaryProvider).valueOrNull;
+    final outstanding = ((totals?['queued'] as num?) ?? 0) + ((totals?['pending'] as num?) ?? 0);
     if (list == null ||
-        !list.any(
+        (outstanding == 0 && !list.any(
           (item) => [
             'SCHEDULED',
             'ACCEPTED',
@@ -52,11 +72,13 @@ class _AutomationsScreenState extends ConsumerState<AutomationsScreen>
             'SENT',
             'DELIVERED',
           ].contains(item.status),
-        ))
+        )))
       return;
     _refreshing = true;
     try {
-      final refreshed = await ref.refresh(automationsProvider.future);
+      ref.invalidate(automationSummaryProvider);
+      await ref.read(automationsProvider.notifier).refreshStatuses();
+      final refreshed = ref.read(automationsProvider).valueOrNull ?? list;
       if (mounted &&
           refreshed.any(
             (item) => list.any(
@@ -98,174 +120,86 @@ class _AutomationsScreenState extends ConsumerState<AutomationsScreen>
 
   static bool matchesFilter(Automation item, String filter) =>
       filter == 'ALL' ||
+      (filter == 'OTHER' && !['SENT','DELIVERED','READ','FAILED','SCHEDULED','PROCESSING','ACCEPTED'].contains(item.status)) ||
       (filter == 'MESSAGE SENT' &&
           ['SENT', 'DELIVERED', 'READ'].contains(item.status)) ||
       displayStatus(item.status) == filter;
 
+  Future<void> _loadMore() async {
+    if (_loadingMore) return;
+    setState(() => _loadingMore = true);
+    try { await ref.read(automationsProvider.notifier).loadMore(); }
+    catch (error) { if (mounted) showAppMessage(context, '$error', error: true); }
+    finally { if (mounted) setState(() => _loadingMore = false); }
+  }
+
+  Future<void> _refreshHistory() async {
+    ref.invalidate(automationSummaryProvider);
+    await ref.refresh(automationsProvider.future);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final async = ref.watch(automationsProvider);
-    return async.when(
-      skipError: true,
-      loading: () => ListView(
-        children: const [
-          SizedBox(height: 260),
-          Center(child: CircularProgressIndicator()),
-        ],
-      ),
-      error: (e, _) => ListView(
+    ref.watch(automationFilterProvider);
+    if (_showBatches) return AutomationBatchesPanel(
+      key: ValueKey(ref.watch(authProvider).user?.id),
+      onMessages: () => setState(() => _showBatches = false),
+    );
+    final history = ref.watch(automationsProvider);
+    final summary = ref.watch(automationSummaryProvider);
+    final totals = summary.valueOrNull;
+    String count(String key) => totals == null ? '—' : '${totals[key] ?? 0}';
+    return RefreshIndicator(
+      onRefresh: _refreshHistory,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 30),
         children: [
-          const SizedBox(height: 180),
-          ErrorState(e, onRetry: () => ref.invalidate(automationsProvider)),
+          Row(children: [
+            const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Scheduled Messages', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w900, color: BusinessColors.ink)),
+              SizedBox(height: 4), Text('Every audience. Every message.', style: TextStyle(color: BusinessColors.muted)),
+            ])),
+            IconButton.filled(onPressed: () async {
+              await Navigator.push(context, MaterialPageRoute(settings: const RouteSettings(name: '/send-message'), builder: (_) => const CreateAutomationScreen(initialMode: 1)));
+              if (!mounted) return;
+              ref.invalidate(dashboardProvider); ref.invalidate(automationSummaryProvider);
+            }, icon: const Icon(Icons.add_rounded), tooltip: 'Schedule a message'),
+          ]),
+          const SizedBox(height: 18),
+          MessageViewTabs(batches: false, onChanged: (value) => setState(() => _showBatches = value)),
+          const SizedBox(height: 18),
+          MessageCenterTotals(totals: totals),
+          if (summary.hasError) Padding(padding: const EdgeInsets.only(top: 8), child: Row(children: [
+            const Expanded(child: Text('Totals could not be refreshed.', style: TextStyle(color: BusinessColors.muted))),
+            TextButton(onPressed: () => ref.invalidate(automationSummaryProvider), child: const Text('Retry')),
+          ])),
+          const SizedBox(height: 18),
+          SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: [
+            _chip('ALL', 'All ${count('total')}'), _chip('QUEUE', 'Queued ${count('queued')}'),
+            _chip('MESSAGE SENT', 'Sent ${count('sent')}'), _chip('FAILED', 'Failed ${count('failed')}'),
+            _chip('AWAITING DELIVERY', 'Pending ${count('pending')}'),
+            _chip('OTHER', 'Other ${count('other')}'),
+          ])),
+          const SizedBox(height: 12),
+          history.when(skipError: true,
+            loading: () => const Padding(padding: EdgeInsets.all(50), child: Center(child: CircularProgressIndicator())),
+            error: (error, _) => ErrorState(error, onRetry: () => ref.invalidate(automationsProvider)),
+            data: (list) {
+              final items = list.where((item) => matchesFilter(item, filter)).toList();
+              final hasMore = ref.read(automationsProvider.notifier).hasMore;
+              return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Padding(padding: const EdgeInsets.only(bottom: 14), child: Text(
+                  '${items.length} messages shown · newest first', style: const TextStyle(fontSize: 12, color: BusinessColors.muted))),
+                if (items.isEmpty) const Card(child: Padding(padding: EdgeInsets.all(30), child: Center(child: Text('No messages in this category.')))),
+                ...items.map((item) => Padding(padding: const EdgeInsets.only(bottom: 12), child: _automationCard(item))),
+                if (hasMore) HistoryMoreButton(loading: _loadingMore, onPressed: _loadMore),
+                if (!hasMore && items.isNotEmpty) const Padding(padding: EdgeInsets.all(18), child: Center(child: Text('You’re all caught up', style: TextStyle(color: BusinessColors.muted)))),
+              ]);
+            },
+          ),
         ],
       ),
-      data: (list) {
-        // Do not hide PAUSED, CANCELLED or SIMULATED automations. The previous
-        // implementation filtered them out, making message history appear lost.
-        final visible = List<Automation>.from(list);
-        final items = visible.where((e) => matchesFilter(e, filter)).toList();
-        final queue = visible
-            .where((e) => displayStatus(e.status) == 'QUEUE')
-            .length;
-        final sent = visible
-            .where((e) => ['SENT', 'DELIVERED', 'READ'].contains(e.status))
-            .length;
-        final failed = visible
-            .where((e) => displayStatus(e.status) == 'FAILED')
-            .length;
-        final primary = Theme.of(context).colorScheme.primary;
-
-        return RefreshIndicator(
-          onRefresh: () => ref.refresh(automationsProvider.future),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(18, 8, 18, 90),
-            children: [
-              Row(
-                children: [
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Scheduled Messages',
-                          style: TextStyle(
-                            fontSize: 28,
-                            fontWeight: FontWeight.w900,
-                            color: BusinessColors.ink,
-                          ),
-                        ),
-                        SizedBox(height: 4),
-                        Text(
-                          'Scheduled messages, delivery time and status.',
-                          style: TextStyle(color: BusinessColors.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              const CreateAutomationScreen(initialMode: 1),
-                        ),
-                      );
-                      ref.invalidate(automationsProvider);
-                      ref.invalidate(dashboardProvider);
-                    },
-                    icon: const Icon(Icons.schedule_send_rounded),
-                    label: const Text('Schedule'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [primary, Color.lerp(primary, Colors.black, .22)!],
-                  ),
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Icon(Icons.message_rounded, color: Colors.white),
-                        SizedBox(width: 9),
-                        Text(
-                          'Scheduled Message Center',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _AutomationMetric(
-                            value: '$queue',
-                            label: 'In Queue',
-                          ),
-                        ),
-                        Expanded(
-                          child: _AutomationMetric(
-                            value: '$sent',
-                            label: 'Sent',
-                          ),
-                        ),
-                        Expanded(
-                          child: _AutomationMetric(
-                            value: '$failed',
-                            label: 'Failed',
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _chip('ALL', 'All ${visible.length}'),
-                    _chip('QUEUE', 'Queue $queue'),
-                    _chip(
-                      'AWAITING DELIVERY',
-                      'Awaiting delivery ${visible.where((e) => e.status == 'ACCEPTED').length}',
-                    ),
-                    _chip('MESSAGE SENT', 'Sent $sent'),
-                    _chip('FAILED', 'Failed $failed'),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (items.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(28),
-                    child: Center(child: Text('No scheduled messages found.')),
-                  ),
-                )
-              else
-                ...items.map(
-                  (x) => Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _automationCard(x),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
     );
   }
 
@@ -282,6 +216,7 @@ class _AutomationsScreenState extends ConsumerState<AutomationsScreen>
           ),
         );
         ref.invalidate(automationsProvider);
+        ref.invalidate(automationSummaryProvider);
         ref.invalidate(dashboardProvider);
       },
       borderRadius: BorderRadius.circular(20),
@@ -506,28 +441,6 @@ class _AutomationsScreenState extends ConsumerState<AutomationsScreen>
   }
 }
 
-class _AutomationMetric extends StatelessWidget {
-  const _AutomationMetric({required this.value, required this.label});
-
-  final String value, label;
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(
-        value,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 24,
-          fontWeight: FontWeight.w900,
-        ),
-      ),
-      Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
-    ],
-  );
-}
-
 class AutomationDetailsScreen extends ConsumerStatefulWidget {
   const AutomationDetailsScreen({super.key, required this.item});
 
@@ -551,12 +464,12 @@ class _AutomationDetailsScreenState
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _detailFuture = _loadDetails();
-    _deliveryTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _deliveryTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted &&
           !_loadingDelivery &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
           ModalRoute.of(context)?.isCurrent == true)
-        _reloadDetails();
+        _pollDelivery();
     });
   }
 
@@ -592,7 +505,30 @@ class _AutomationDetailsScreenState
     }
   }
 
+  Future<void> _pollDelivery() async {
+    if (_loadingDelivery || _lastDetails == null) {
+      if (!_loadingDelivery && mounted) _reloadDetails();
+      return;
+    }
+    _loadingDelivery = true;
+    var changed = false;
+    try {
+      final rows = await ref.read(apiClientProvider).get('/api/automation-statuses', query: {'ids': '${widget.item.id}'});
+      if (rows is List && rows.isNotEmpty && rows.first is Map) {
+        final current = _lastDetails!['automation'];
+        final next = rows.first as Map;
+        if (current is Map) changed = next['status'] != current['status'] || next['errorMessage'] != current['errorMessage'] || next['executedAt'] != current['executedAt'];
+      }
+    } catch (_) {
+      // Keep the last confirmed preview on a transient outage.
+    } finally {
+      _loadingDelivery = false;
+    }
+    if (mounted && changed) _reloadDetails();
+  }
+
   void _reloadDetails() {
+    if (_loadingDelivery) return;
     setState(() => _detailFuture = _loadDetails());
   }
 
@@ -1271,8 +1207,7 @@ class _AutomationDetailsScreenState
         );
       await Navigator.push(
         context,
-        MaterialPageRoute(
-          builder: (_) => CreateAutomationScreen(
+        MaterialPageRoute(settings: const RouteSettings(name: '/send-message'), builder: (_) => CreateAutomationScreen(
             initialMode: 1,
             preferredTemplateId: latest.templateId,
             preselectedContactIds: [latest.contactId],

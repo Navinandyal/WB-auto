@@ -1,3 +1,11 @@
+Razorpay payments and optional AutoPay: read **RAZORPAY_START_HERE.md**. Paid packages activate automatically after backend verification.
+
+Latest Scheduled/egress update: read **SCHEDULED_EGRESS_FIX_START_HERE.md** first.
+
+Latest data/template update: read **DATA_FETCH_FIX_START_HERE.md** first.
+
+Current login/admin/reset update: read **AUTH_FIX_START_HERE.md** first. This ZIP provides `GREETSYNC_DEPLOYMENT.example.json`; preserve your existing configured `GREETSYNC_DEPLOYMENT.json`. For a new installation, copy the example to that name.
+
 # GreetSync — Render backend + Supabase PostgreSQL
 
 The app's login, business/admin screens, contacts/groups, templates, WhatsApp connection, schedules, bulk sends and API routes remain the same. Hosting changes to Render + Supabase. No Railway CLI, account selection or Railway database fallback is used by the current production command.
@@ -33,7 +41,7 @@ It automatically:
 7. Deploys that exact commit and waits for it to be live. An ambiguous deploy response is not blindly repeated.
 8. Verifies the public health endpoint reports the expected release, exact Git commit and Supabase project identity. An old backend cannot pass.
 9. Installs/updates a named Supabase Cron job (`*/20 * * * *`) using pg_cron, pg_net and Vault. The purpose-specific wake token is encrypted in Vault, not embedded in the cron command or APK. If extension setup fails, enable Cron, pg_net and Vault in the Supabase dashboard and rerun with the owning postgres connection. No hosting account selection is added.
-10. Saves the new API address for future Flutter builds, builds Android **1.0.8+9**, verifies package/signature/update compatibility, and publishes **`GreetSync-production.apk`**.
+10. Saves the new API address for future Flutter builds, builds Android **1.0.11+12**, verifies package/signature/update compatibility, and publishes **`GreetSync-production.apk`**.
 
 Later runs skip the completed database import and preserve existing Supabase data. They still push/deploy your code and build a fresh verified APK. Keep the same backup file or archive it; pointing a completed migration at a different backup is refused rather than overwriting live data.
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import pg from 'pg';
 import {hash,verifyBackupEncryption,postgresEnvironment} from './deploy-config.mjs';
 
-export const tables=['users','password_reset_requests','refresh_sessions','biometric_credentials','whatsapp_accounts','platform_meta_settings','meta_embedded_signup_sessions','contacts','contact_groups','contact_group_members','message_templates','automations','message_media','meta_webhook_inbox','push_devices','messages','automation_executions','notifications','subscription_packages','user_subscriptions','template_suggestions','audit_logs'];
+export const tables=['users','password_reset_requests','refresh_sessions','biometric_credentials','whatsapp_accounts','platform_meta_settings','meta_embedded_signup_sessions','contacts','contact_groups','contact_group_members','message_templates','automations','message_media','meta_webhook_inbox','push_devices','messages','automation_executions','notifications','subscription_packages','user_subscriptions','billing_gateway_settings','billing_checkouts','billing_payments','billing_webhook_events','template_suggestions','audit_logs'];
 const quote=s=>'"'+s.replaceAll('"','""')+'"';
 const literal=s=>"'"+s.replaceAll("'","''")+"'";
 export const pgClient=target=>new pg.Client({connectionString:target.url,ssl:{rejectUnauthorized:false},connectionTimeoutMillis:20000});

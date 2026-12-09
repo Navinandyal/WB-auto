@@ -1,3 +1,4 @@
+import '../core/message_length.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -52,6 +53,7 @@ class _CreateAutomationScreenState
       ? 'message:new'
       : 'message:retry:${widget.retryOfAutomationId}';
   int step = 0;
+  int _audienceDisplayLimit = 100;
   final selectedContacts = <int>{};
   final selectedGroups = <int>{};
   final groupMembers = <int, Set<int>>{};
@@ -228,7 +230,7 @@ class _CreateAutomationScreenState
 
   @override
   Widget build(BuildContext context) {
-    final contacts = ref.watch(contactsProvider);
+    final contacts = ref.watch(sendingContactsProvider);
     final templates = ref.watch(templatesProvider);
     final groups = ref.watch(contactGroupsProvider);
 
@@ -333,7 +335,7 @@ class _CreateAutomationScreenState
     return contactsAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (error, _) =>
-          ErrorState(error, onRetry: () => ref.invalidate(contactsProvider)),
+          ErrorState(error, onRetry: () => ref.invalidate(sendingContactsProvider)),
       data: (contacts) {
         final q = individualQuery.trim().toLowerCase();
         final filtered = contacts.where((contact) {
@@ -343,7 +345,7 @@ class _CreateAutomationScreenState
         }).toList();
 
         return RefreshIndicator(
-          onRefresh: () => ref.refresh(contactsProvider.future),
+          onRefresh: () => ref.refresh(sendingContactsProvider.future),
           child: ListView(
             padding: const EdgeInsets.fromLTRB(18, 6, 18, 24),
             children: [
@@ -620,7 +622,7 @@ class _CreateAutomationScreenState
 
               TextFormField(
                 initialValue: audienceQuery,
-                onChanged: (value) => setState(() => audienceQuery = value),
+                onChanged: (value) => setState(() { audienceQuery = value; _audienceDisplayLimit = 100; }),
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search_rounded),
                   hintText: 'Search contacts by name or mobile number',
@@ -650,10 +652,10 @@ class _CreateAutomationScreenState
                   TextButton(
                     onPressed: () => setState(
                       () => selectedContacts.addAll(
-                        visibleContacts.map((e) => e.id),
+                        visibleContacts.take(2000).map((e) => e.id),
                       ),
                     ),
-                    child: const Text('Select All'),
+                    child: Text(visibleContacts.length > 2000 ? 'Select first 2,000' : 'Select All'),
                   ),
                   TextButton(
                     onPressed: () => setState(() {
@@ -676,7 +678,7 @@ class _CreateAutomationScreenState
                   ),
                 )
               else
-                ...visibleContacts.map(
+                ...visibleContacts.take(_audienceDisplayLimit).map(
                   (c) => _recipientTile(
                     name: c.name,
                     detail: c.phone,
@@ -689,6 +691,12 @@ class _CreateAutomationScreenState
                     ),
                   ),
                 ),
+              if (visibleContacts.length > _audienceDisplayLimit)
+                TextButton(
+                  onPressed: () => setState(() => _audienceDisplayLimit += 100),
+                  child: Text('Show 100 more (${visibleContacts.length} matching contacts)'),
+                ),
+              const Text('Up to 2,000 recipients per batch. Your package, consent and Meta messaging limits still apply.', style: TextStyle(fontSize: 12, color: BusinessColors.muted)),
             ],
           ),
         );
@@ -778,7 +786,7 @@ class _CreateAutomationScreenState
       if (ids == null) {
         final data = await ref
             .read(apiClientProvider)
-            .get('/api/contact-groups/${group.id}');
+            .get('/api/contact-groups/${group.id}', query: {'purpose':'audience'});
         final members = ((data as Map)['members'] as List? ?? [])
             .whereType<Map>()
             .toList();
@@ -1356,20 +1364,38 @@ class _CreateAutomationScreenState
     }
     final key = _variableValueKey(requirement);
     final entered = (templateVariableValues[key] ?? '').trim();
-    return entered.isNotEmpty ? entered : 'Required value';
+    return entered.isNotEmpty ? resolveRecipientMarkers(entered, {
+      'name': contact.name.trim(),
+      'first_name': contact.name.trim().split(RegExp(r'\s+')).first,
+      'age': _ageFor(contact)?.toString() ?? '', 'phone': contact.phone.trim(),
+      'email': (contact.email ?? '').trim(), 'birthday': _formatDob(contact),
+    }) : 'Required value';
   }
 
   List<Widget> _personalizedPreview(List<MessageTemplate> list) {
     final template = _selectedTemplate(list);
     if (template == null) return const [];
     final contacts =
-        ref.read(contactsProvider).valueOrNull ?? const <Contact>[];
-    final selected = contacts
-        .where((c) => selectedContacts.contains(c.id))
-        .take(3)
-        .toList();
+        ref.read(sendingContactsProvider).valueOrNull ?? const <Contact>[];
+    final audience = contacts.where((c) => selectedContacts.contains(c.id)).toList();
+    final lengths = {for (final c in audience) c.id:
+      personalizedBodyLength(template.components, _previewVariables(template, c))};
+    final tooLong = audience.where((c) => lengths[c.id]! > messageBodyLimit).toList();
+    final atLimit = audience.where((c) => lengths[c.id] == messageBodyLimit).length;
+    final selected = [...tooLong, ...audience.where((c) => lengths[c.id]! <= messageBodyLimit)].take(3).toList();
     return [
       const SizedBox(height: 14),
+      if (tooLong.isNotEmpty || atLimit > 0)
+        Card(
+          color: tooLong.isNotEmpty ? const Color(0xFFFFEEEE) : const Color(0xFFFFF5DB),
+          child: ExpansionTile(
+            title: Text('${tooLong.length} over limit · $atLimit at 1,024 characters'),
+            subtitle: Text('Checked all ${audience.length} selected contacts after filling variables. Over-limit messages will be recorded as failed and will not be sent.'),
+            children: tooLong.map((c) => ListTile(
+              title: Text(c.name), subtitle: Text('${c.phone} · ${lengths[c.id]} / 1,024 characters · Failed'),
+            )).toList(),
+          ),
+        ),
       const Text(
         'Customer previews',
         style: TextStyle(fontWeight: FontWeight.w900),
@@ -1386,8 +1412,9 @@ class _CreateAutomationScreenState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                contact.name,
-                style: const TextStyle(fontWeight: FontWeight.w800),
+                '${contact.name} · ${lengths[contact.id]} / 1,024${lengths[contact.id]! > messageBodyLimit ? ' · Failed: too long' : ''}',
+                style: TextStyle(fontWeight: FontWeight.w800,
+                  color: lengths[contact.id]! > messageBodyLimit ? Colors.red.shade700 : null),
               ),
               const SizedBox(height: 6),
               WhatsAppMessagePreview(
@@ -1721,7 +1748,7 @@ class _CreateAutomationScreenState
           return;
         }
         final contactRows =
-            ref.read(contactsProvider).valueOrNull ?? const <Contact>[];
+            ref.read(sendingContactsProvider).valueOrNull ?? const <Contact>[];
         final selectedRows = contactRows
             .where((c) => selectedContacts.contains(c.id))
             .toList();
@@ -1817,7 +1844,7 @@ class _CreateAutomationScreenState
     if (selectedContacts.isEmpty || templateId == null) return;
 
     final contacts =
-        ref.read(contactsProvider).valueOrNull ?? const <Contact>[];
+        ref.read(sendingContactsProvider).valueOrNull ?? const <Contact>[];
     final templates =
         ref.read(templatesProvider).valueOrNull ?? const <MessageTemplate>[];
 
@@ -1834,6 +1861,19 @@ class _CreateAutomationScreenState
       return;
     }
 
+    if (selectedContacts.length > 2000) { showAppMessage(context, 'Select up to 2,000 contacts per batch.', error: true); return; }
+    final activeTemplate = template;
+    final oversized = contacts.where((c) => c.optIn && selectedContacts.contains(c.id) &&
+      personalizedBodyLength(activeTemplate.components, _previewVariables(activeTemplate, c)) > messageBodyLimit).toList();
+    if (oversized.isNotEmpty) {
+      final proceed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+        title: const Text('Some messages are too long'),
+        content: Text('${oversized.length} contact messages exceed 1,024 characters after filling variables. They will be recorded as failed and will not be sent. Continue with the remaining messages, or go back to shorten the text?'),
+        actions: [TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Edit message')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Continue'))],
+      ));
+      if (proceed != true || !mounted) return;
+    }
     setState(() => saving = true);
     try {
       final eligibleIds = selectedContacts.where((id) {
@@ -1900,6 +1940,10 @@ class _CreateAutomationScreenState
             sendNow ? '/api/whatsapp/send-bulk' : '/api/automations',
             data: {
               'requestId': requestId,
+              'audienceLabel': selectedGroups.isEmpty ? 'Selected contacts' :
+                (ref.read(contactGroupsProvider).valueOrNull ?? <ContactGroup>[])
+                  .where((g) => selectedGroups.contains(g.id)).map((g) => g.name).join(', '),
+              'compactResults': true,
               if (widget.retryOfAutomationId != null)
                 'retryOfAutomationId': widget.retryOfAutomationId,
               if (widget.retryOfAutomationId != null)
@@ -1915,8 +1959,15 @@ class _CreateAutomationScreenState
           ? int.tryParse('${result['count'] ?? eligibleIds.length}') ??
                 eligibleIds.length
           : eligibleIds.length;
-      ref.invalidate(automationsProvider);
+      final confirmed = result is Map ? result['automations'] : null;
+      if (confirmed is List) {
+        ref.read(automationsProvider.notifier).mergeConfirmed(confirmed);
+      } else {
+        ref.invalidate(automationsProvider);
+      }
+      ref.invalidate(automationBatchesProvider);
       ref.invalidate(dashboardProvider);
+      ref.invalidate(scheduledRemindersProvider);
       if (mounted) {
         final failures = result is Map
             ? (result['results'] as List? ?? const [])
@@ -1934,7 +1985,7 @@ class _CreateAutomationScreenState
           context,
           sendNow && result is Map
               ? 'Queued ${result['queued'] ?? 0}, accepted ${result['accepted'] ?? 0}, confirmed sent ${result['sent'] ?? 0}, failed ${result['failed'] ?? 0}, skipped ${result['skipped'] ?? 0}. Sending continues on the server. Open Scheduled Messages for results.$failureNote'
-              : '$created scheduled message${created == 1 ? '' : 's'} created',
+              : result is Map ? '${result['queued'] ?? created} scheduled, ${result['failed'] ?? 0} failed validation.$failureNote' : '$created messages recorded',
           error: failures.isNotEmpty,
         );
         // Every recipient is recorded in Scheduled Messages, including failures.

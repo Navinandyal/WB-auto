@@ -75,26 +75,12 @@ class WhatsAppMessagePreview extends ConsumerWidget {
           fileName: mediaName,
         );
       } else if ((variables['__header_media_id'] ?? '').isNotEmpty) {
-        media = ref
-            .watch(savedMediaPreviewProvider(variables['__header_media_id']!))
-            .when(
-              data: (data) => TemplateMediaPreview(
-                type: type,
-                dataBase64: '${data['dataBase64'] ?? ''}',
-                fileName: '${data['fileName'] ?? mediaName ?? 'Attachment'}',
-              ),
-              loading: () => const SizedBox(
-                height: 120,
-                child: Center(child: CircularProgressIndicator()),
-              ),
-              error: (_, __) => ListTile(
-                leading: const Icon(Icons.attachment),
-                title: Text(
-                  variables['__header_media_filename'] ?? 'Attachment',
-                ),
-                subtitle: const Text('Saved preview unavailable'),
-              ),
-            );
+        media = _SavedAttachmentPreview(
+          key: ValueKey(variables['__header_media_id']),
+          mediaId: variables['__header_media_id']!,
+          type: type,
+          fileName: variables['__header_media_filename'] ?? mediaName ?? 'Attachment',
+        );
       } else {
         media = TemplateMediaPreview(
           type: type,
@@ -229,6 +215,39 @@ class WhatsAppMessagePreview extends ConsumerWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+// Saved attachments are optional downloads. Text/status views should not
+// transfer the same multi-megabyte file for every recipient in a bulk batch.
+class _SavedAttachmentPreview extends ConsumerStatefulWidget {
+  const _SavedAttachmentPreview({super.key, required this.mediaId, required this.type, required this.fileName});
+  final String mediaId, type, fileName;
+  @override
+  ConsumerState<_SavedAttachmentPreview> createState() => _SavedAttachmentPreviewState();
+}
+
+class _SavedAttachmentPreviewState extends ConsumerState<_SavedAttachmentPreview> {
+  bool _requested = false;
+  @override
+  Widget build(BuildContext context) {
+    if (!_requested) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.attachment),
+        title: Text(widget.fileName),
+        subtitle: const Text('Load the attachment preview when needed to save data.'),
+        trailing: IconButton(tooltip: 'Load attachment preview', icon: const Icon(Icons.download_outlined), onPressed: () => setState(() => _requested = true)),
+      );
+    }
+    return ref.watch(savedMediaPreviewProvider(widget.mediaId)).when(
+      data: (data) => TemplateMediaPreview(type: widget.type, dataBase64: '${data['dataBase64'] ?? ''}', fileName: '${data['fileName'] ?? widget.fileName}'),
+      loading: () => const SizedBox(height: 120, child: Center(child: CircularProgressIndicator())),
+      error: (_, __) => ListTile(
+        title: const Text('Saved preview unavailable'),
+        trailing: TextButton(onPressed: () => ref.invalidate(savedMediaPreviewProvider(widget.mediaId)), child: const Text('Retry')),
       ),
     );
   }

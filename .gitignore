@@ -46,3 +46,10 @@ backups/
 .greetsync-deploy/
 *.dump
 *.backup
+
+production-setup-*.log
+
+production-setup-*.log
+
+# Private VPS environment
+deploy/vps/.env.runtime

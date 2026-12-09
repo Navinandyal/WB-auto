@@ -204,41 +204,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final wide = constraints.maxWidth >= 900;
             final form = _register
                 ? (_registrationSubmitted
                     ? _registrationSuccess(blue)
                     : _registerForm(blue))
                 : _loginForm(auth, blue);
 
-            if (!wide) {
-              return Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(20),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 480),
-                    child: _authCard(form),
-                  ),
-                ),
-              );
-            }
-
-            return Row(
-              children: [
-                Expanded(flex: 11, child: _marketingPanel()),
-                Expanded(
-                  flex: 9,
-                  child: Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(46),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 500),
-                        child: _authCard(form),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+            return Center(
+              child:SingleChildScrollView(padding:const EdgeInsets.all(20),child:ConstrainedBox(
+                constraints:const BoxConstraints(maxWidth:500),child:_authCard(form))),
             );
           },
         ),
@@ -259,101 +233,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ),
       );
 
-  Widget _marketingPanel() => Container(
-        height: double.infinity,
-        padding: const EdgeInsets.all(48),
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xFF062650), Color(0xFF0E55B8)],
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              children: [
-                _BrandMark(size: 62),
-                SizedBox(width: 16),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'GreetSync',
-                      style: TextStyle(
-                        fontSize: 31,
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                    Text(
-                      'Business Platform',
-                      style: TextStyle(color: Color(0xFFBED5FF), fontSize: 17),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const Spacer(),
-            const Text(
-              'One Platform.\nBrighter Celebrations.',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 43,
-                height: 1.08,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-            const SizedBox(height: 18),
-            const Text(
-              'Manage contacts, groups, approved templates, marketing campaigns and WhatsApp automations from one secure business account.',
-              style: TextStyle(
-                color: Color(0xFFD9E7FF),
-                fontSize: 17,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 32),
-            ...[
-              ('Manage Your Business', Icons.apartment_rounded),
-              ('Run Marketing & Automations', Icons.campaign_rounded),
-              ('Manage Contacts & Templates', Icons.people_alt_outlined),
-              ('Secure Account Access', Icons.verified_user_rounded),
-            ].map(
-              (e) => Padding(
-                padding: const EdgeInsets.only(bottom: 15),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withOpacity(.11),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(e.$2, color: Colors.white, size: 21),
-                    ),
-                    const SizedBox(width: 13),
-                    Text(
-                      e.$1,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const Spacer(),
-            const Text(
-              'Business accounts require administrator approval before first login.',
-              style: TextStyle(color: Color(0xFFAEC9F4), fontSize: 12),
-            ),
-          ],
-        ),
-      );
 
   Widget _loginForm(AuthState auth, Color blue) => Form(
         key: _loginKey,

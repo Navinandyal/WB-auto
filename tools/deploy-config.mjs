@@ -3,9 +3,9 @@ import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
 import path from 'node:path';
 import {parse} from 'dotenv';
 
-export const RELEASE='render-supabase-free-20261023';
+export const RELEASE='render-supabase-more-payment-setup-20261201';
 export const backendFiles=['package.json','package-lock.json','server.ts','tsconfig.json','vite.config.ts','index.html','Dockerfile','.dockerignore','render.yaml','src','public'];
-export const serverSecretKeys=['AUTH_TOKEN_SECRET','CREDENTIAL_ENCRYPTION_KEY','META_PLATFORM_APP_ID','META_PLATFORM_APP_SECRET','META_EMBEDDED_SIGNUP_CONFIG_ID','META_GRAPH_API_VERSION','META_WEBHOOK_VERIFY_TOKEN','GEMINI_API_KEY','GOOGLE_API_KEY','GEMINI_TEMPLATE_MODEL','FIREBASE_SERVICE_ACCOUNT_JSON'];
+export const serverSecretKeys=['AUTH_TOKEN_SECRET','CREDENTIAL_ENCRYPTION_KEY','META_PLATFORM_APP_ID','META_PLATFORM_APP_SECRET','META_EMBEDDED_SIGNUP_CONFIG_ID','META_GRAPH_API_VERSION','META_WEBHOOK_VERIFY_TOKEN','GEMINI_API_KEY','GOOGLE_API_KEY','GEMINI_TEMPLATE_MODEL','FIREBASE_SERVICE_ACCOUNT_JSON','RESEND_API_KEY','PASSWORD_RESET_FROM','CORS_ALLOWED_ORIGINS','ALLOW_LOCAL_WEB','RAZORPAY_KEY_ID','RAZORPAY_KEY_SECRET','RAZORPAY_WEBHOOK_SECRET','RAZORPAY_AUTOPAY_CYCLES'];
 export const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export const hash=value=>createHash('sha256').update(value).digest('hex');
 export function origin(value){
@@ -26,7 +26,8 @@ export function supabaseTarget(value){
  return {url:u.toString(),host:u.hostname,port,user,password:decodeURIComponent(u.password),database,fingerprint};
 }
 export function validateService(service,config){
- if(service.id!==config.serviceId||service.type!=='web_service'||(service.suspended==='suspended'||service.suspended===true))throw new Error('Render service must be the configured, active web service.');
+ if(service.id!==config.serviceId||service.type!=='web_service')throw new Error('Render service must be the configured, active web service.');
+ if(service.suspended==='suspended'||service.suspended===true)throw new Error('Render service is suspended and must be active before deployment. Check Render Billing for exhausted bandwidth. This setup cannot reset usage or remove a workspace suspension; it does not upgrade billing. If the free bandwidth allowance is exhausted, wait for the provider reset or contact Render support.');
  const details=service.serviceDetails||{};
  if(!details.plan)throw new Error('Render did not report this service instance plan. Check the configured service.');
  if(details.env!=='docker')throw new Error('Configure this Render service with Docker runtime and the supplied Dockerfile.');

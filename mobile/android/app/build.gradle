@@ -41,7 +41,7 @@ android {
 
     defaultConfig {
         applicationId = "com.aikyam.whatsappautomation"
-        minSdk = 23
+        minSdkVersion = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

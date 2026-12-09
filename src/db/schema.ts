@@ -65,6 +65,7 @@ export const whatsappAccounts = pgTable('whatsapp_accounts', {
   verifiedName: text('verified_name'),
   qualityRating: text('quality_rating'),
   onboardingMode: text('onboarding_mode').default('CLOUD_API').notNull(),
+  coexistenceSyncRequests: jsonb('coexistence_sync_requests').default({}).notNull(),
   coexistenceSyncStatus: text('coexistence_sync_status').default('NOT_STARTED').notNull(),
   connectionStatus: text('connection_status').default('SAVED').notNull(), // SAVED, CONNECTED, CONNECTION_ERROR
   lastConnectionError: text('last_connection_error'),
@@ -225,6 +226,7 @@ export const userSubscriptions = pgTable('user_subscriptions', {
   approvedById: integer('approved_by_id').references(() => users.id, { onDelete: 'set null' }),
   pricePaiseSnapshot: integer('price_paise_snapshot').default(0).notNull(),
   messageLimitSnapshot: integer('message_limit_snapshot').default(0).notNull(),
+  packageSnapshot: jsonb('package_snapshot').$type<Record<string,any>>(),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),

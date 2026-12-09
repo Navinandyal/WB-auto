@@ -1,12 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../core/api_client.dart';
+import '../core/meta_browser.dart';
 import '../providers/providers.dart';
 import '../theme/business_theme.dart';
 import '../widgets/common.dart';
@@ -31,9 +29,6 @@ class _MetaEmbeddedSignupScreenState
   String? _sessionId;
   String? _redirectUri;
   Timer? _pollTimer;
-  static const MethodChannel _browserChannel = MethodChannel(
-    'wishflow/browser',
-  );
 
   @override
   void initState() {
@@ -117,24 +112,10 @@ class _MetaEmbeddedSignupScreenState
       _error = null;
     });
     try {
-      bool opened = false;
-      if (Platform.isAndroid) {
-        try {
-          await _browserChannel.invokeMethod<bool>('openChrome', {'url': raw});
-          opened = true;
-        } on PlatformException {
-          opened = false;
-        }
-      }
-      if (!opened) {
-        opened = await launchUrl(
-          Uri.parse(raw),
-          mode: LaunchMode.externalApplication,
-        );
-      }
+      final opened = await openMetaSignupBrowser(raw);
       if (!opened) {
         throw ApiException(
-          'Could not open Meta Embedded Signup. Enable your default browser and try again.',
+          'Could not open Meta Embedded Signup. Allow popups for GreetSync, enable your default browser and try again.',
         );
       }
       if (!mounted) return;
@@ -304,7 +285,7 @@ class _MetaEmbeddedSignupScreenState
                           label: Text(
                             _waitingForMeta
                                 ? 'Waiting for Meta…'
-                                : 'Continue with Meta in Chrome',
+                                : 'Continue with Meta',
                           ),
                         ),
                       ),
@@ -339,7 +320,7 @@ class _MetaEmbeddedSignupScreenState
                               SizedBox(width: 12),
                               Expanded(
                                 child: Text(
-                                  'Complete the Meta steps in Chrome. GreetSync is securely waiting for Meta to return the authorization result.',
+                                  'Complete the Meta steps in the browser. GreetSync is securely waiting for Meta to return the authorization result.',
                                   style: TextStyle(height: 1.4),
                                 ),
                               ),

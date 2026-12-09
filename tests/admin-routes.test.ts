@@ -1,3 +1,4 @@
+import { markDatabaseAvailable } from '../src/db/index.ts';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -44,7 +45,7 @@ before(async () => {
   const auth = await readFile(new URL('../src/middleware/auth.ts', import.meta.url), 'utf8');
   const module = { exports: {} as any };
   vm.runInNewContext(transformSync(auth.replace(/^import[^\n]*;\s*$/gm, ''), { loader: 'ts', format: 'cjs' }).code,
-    { module, exports: module.exports, db, eq, users: schema.users, verifySessionToken });
+    { module, exports: module.exports, db, eq, users: schema.users, verifySessionToken, markDatabaseAvailable });
   const source = await readFile(new URL('../server.ts', import.meta.url), 'utf8');
   const context = { app, ...schema, db, pool: database, eq, desc, count, sql, and, inArray,
     ...module.exports, messageMonitor, savedMediaPreview, publicPolicyPage, publicPolicyHeaders };

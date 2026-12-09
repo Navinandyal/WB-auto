@@ -1,3 +1,16 @@
+import {registerPaymentRoutes} from './src/server/payment-routes.ts';
+import {isValidPersonName,isValidEmailSyntax} from './src/server/profile-validation.ts';
+import {resolveRecipientMarkers} from './src/server/message-length.ts';
+import {readAutomationBatches,readAutomationSummary} from './src/server/automation-batches.ts';
+import { createAdminRecovery } from './src/server/admin-recovery.ts';
+import { createApiCors } from './src/server/api-cors.ts';
+import { checkAppWebhook } from './src/server/app-webhook-check.ts';
+import { saveBusinessNumber } from './src/server/business-number-binding.ts';
+import { requestCoexistenceSync } from './src/server/coexistence-sync.ts';
+import { effectiveWebhookWaba } from './src/server/coexistence-policy.ts';
+import {createTrafficMetrics} from './src/server/traffic-metrics.ts';
+import {sendingContactSelect,sendingBusinessSelect,accountStatusSelect,approvedTemplateIdentity} from './src/server/traffic-projections.ts';
+import {automationListSelect,validateAudience,readAutomationPage,templateListSelect,compactComponents,compactSnapshot,confirmedAutomationRows,readAutomationStatuses} from './src/server/automation-read.ts';
 import { schedulerAuthorized } from './src/server/scheduler-auth.ts';
 import { contactName } from './src/server/contact-name.ts';
 import { importGroupName, attachImportedGroup } from './src/server/contact-import-group.ts';
@@ -27,7 +40,7 @@ import express from 'express';
 import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'crypto';
 import path from 'path';
 import { promises as dns } from 'node:dns';
-import { db, initDatabaseSchema, isDatabaseConnected, pool } from './src/db/index.ts';
+import { db, initDatabaseSchema, isDatabaseConnected, pool, checkDatabaseConnection } from './src/db/index.ts';
 import { localStore } from './src/db/localStore.ts';
 import {
   users,
@@ -66,12 +79,33 @@ import {
 } from './src/server/subscriptions.ts';
 
 const app = express();
+const trafficMetrics=createTrafficMetrics();
+app.use(trafficMetrics.middleware);
+// Correlate failed phone requests with Render logs without logging credentials,
+// query strings, contacts, template contents or reset codes.
+app.use((req, res, next) => {
+  const reference = randomBytes(8).toString('hex');
+  res.setHeader('X-GreetSync-Request-ID', reference);
+  const started = Date.now();
+  res.on('finish', () => {
+    if (res.statusCode >= 500) console.warn('[API]', JSON.stringify({reference,method:req.method,path:req.route?.path || 'unmatched',status:res.statusCode,durationMs:Date.now()-started}));
+  });
+  next();
+});
 const PORT = Number(process.env.PORT || 3000);
 if (!Number.isFinite(PORT) || PORT <= 0) {
   throw new Error('Invalid PORT environment variable.');
 }
 
+// Answer browser preflights before database checks or authentication.
+app.use('/api',createApiCors());
 app.use(express.json({ limit: '30mb', verify: (req:any,_res,buffer) => { req.rawBody=Buffer.from(buffer); } }));
+
+// Database outages are availability failures, never invalid-password failures.
+app.use('/api/auth', async (_req, res, next) => {
+  if (!await checkDatabaseConnection()) return res.status(503).json({code:'DATABASE_UNAVAILABLE',error:'The database is temporarily unavailable. Your password was not checked. Please try again shortly.'});
+  next();
+});
 
 // Wake requests never force/replay messages: the normal worker uses existing
 // durable job claims and due dates after startup. No user payload is trusted.
@@ -96,18 +130,7 @@ const sendRuleError = (res: any, err: any, fallback = 'Request failed.') => {
 };
 
 
-const PERSON_NAME_RE = /^[\p{L}][\p{L}\p{M} .'-]{1,79}$/u;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const IMAGE_DATA_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\r\n]+$/i;
-
-function isValidPersonName(value: unknown): boolean {
-  const name = String(value ?? '').trim();
-  return PERSON_NAME_RE.test(name);
-}
-
-function isValidEmailSyntax(value: unknown): boolean {
-  return EMAIL_RE.test(String(value ?? '').trim());
-}
 
 function validateImageData(value: unknown, maxCharacters = 2_500_000): string | null {
   if (value === null || value === undefined || value === '') return null;
@@ -316,8 +339,9 @@ async function initializeApplicationServices() {
   }
 
   const purgeExpiredAccounts = async () => {
-    const result = await pool.query(`DELETE FROM users WHERE approval_status = 'DELETION_PENDING' AND purge_after IS NOT NULL AND purge_after <= NOW() RETURNING id`);
-    if (result.rowCount) console.log(`[Account] Purged ${result.rowCount} expired deleted account(s).`);
+    const accounts=await pool.query("SELECT id FROM users WHERE approval_status='DELETION_PENDING' AND purge_after IS NOT NULL AND purge_after<=NOW()");
+    for(const account of accounts.rows)await paymentBilling.closeAccount(account.id,async c=>{await c.query("DELETE FROM users WHERE id=$1 AND approval_status='DELETION_PENDING' AND purge_after<=NOW()",[account.id]);});
+    if(accounts.rowCount)console.log(`[Account] Purged ${accounts.rowCount} expired deleted account(s).`);
   };
 
   await purgeExpiredAccounts();
@@ -469,7 +493,7 @@ async function mobileLoginHandler(req: any, res: any) {
     res.json({ success: true, accessToken, refreshToken, token: accessToken, expiresIn: 900, rememberMe, user, whatsappConnection });
   } catch (err: any) {
     console.error('Mobile login error:', err);
-    res.status(500).json({ error: 'Failed to authenticate user.' });
+    res.status(503).json({ code: 'AUTH_SERVICE_UNAVAILABLE', error: 'Sign-in could not finish. Please try again shortly; this is not an invalid-password response.' });
   }
 }
 app.post('/api/auth/login', mobileLoginHandler);
@@ -574,133 +598,12 @@ app.post('/api/auth/logout', async (req, res) => {
 
 
 // Password recovery. Mobile number or registered email may be used to request a short-lived code.
-app.post('/api/auth/forgot-password', async (req, res) => {
-  try {
-    if (!isDatabaseConnected) return res.status(503).json({ error: 'Database is not connected.' });
-
-    const identifier = String(req.body?.identifier || '').trim();
-    if (!identifier) return res.status(400).json({ error: 'Enter your registered mobile number or email.' });
-
-    let account: any | undefined;
-    if (identifier.includes('@')) {
-      const [row] = await db.select().from(users).where(sql`lower(${users.email}) = lower(${identifier})`).limit(1);
-      account = row;
-    } else {
-      const phone = normalizeLoginPhone(identifier);
-      if (!phone) return res.status(400).json({ error: 'Enter a valid mobile number.' });
-      const [row] = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
-      account = row;
-    }
-
-    if (!account) return res.status(404).json({ error: 'No account was found for that mobile number or email.' });
-    if (!account.isActive) return res.status(403).json({ error: 'This account is disabled. Contact the administrator.' });
-
-    const resetId = randomBytes(24).toString('hex');
-    const code = String(randomInt(100000, 1000000));
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
-
-    await db.insert(passwordResetRequests).values({
-      resetId,
-      userId: account.id,
-      codeHash: hashPassword(code),
-      expiresAt,
-    });
-
-    await db.insert(auditLogs).values({
-      action: 'PASSWORD_RESET_REQUESTED',
-      actor: account.phone || account.email,
-      details: { userId: account.id },
-    });
-
-    // This project currently has no SMS/email delivery provider. For local development,
-    // return the verification code so the complete reset flow can be tested end-to-end.
-    // Production intentionally omits it; connect an SMS/email sender before deployment.
-    res.json({
-      success: true,
-      resetId,
-      expiresInSeconds: 900,
-      message: 'Verification code generated. It expires in 15 minutes.',
-      ...(process.env.NODE_ENV === 'production' ? {} : { verificationCode: code }),
-    });
-  } catch (err: any) {
-    console.error('Forgot password error:', err);
-    res.status(500).json({ error: 'Unable to start password reset.' });
-  }
-});
-
-app.post('/api/auth/reset-password', async (req, res) => {
-  try {
-    if (!isDatabaseConnected) return res.status(503).json({ error: 'Database is not connected.' });
-
-    const resetId = String(req.body?.resetId || '').trim();
-    const code = String(req.body?.code || '').trim();
-    const newPassword = String(req.body?.newPassword || '');
-
-    if (!resetId || !/^\d{6}$/.test(code)) {
-      return res.status(400).json({ error: 'Enter the valid 6-digit verification code.' });
-    }
-    if (newPassword.length < 8) {
-      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-    }
-
-    const [request] = await db
-      .select()
-      .from(passwordResetRequests)
-      .where(and(
-        eq(passwordResetRequests.resetId, resetId),
-        isNull(passwordResetRequests.usedAt),
-        gt(passwordResetRequests.expiresAt, new Date()),
-      ))
-      .limit(1);
-
-    if (!request || !verifyPassword(code, request.codeHash)) {
-      return res.status(400).json({ error: 'The verification code is invalid or has expired.' });
-    }
-
-    await db.update(users).set({ passwordHash: hashPassword(newPassword) }).where(eq(users.id, request.userId));
-    await db.update(passwordResetRequests).set({ usedAt: new Date() }).where(eq(passwordResetRequests.id, request.id));
-
-    await db.insert(auditLogs).values({
-      action: 'PASSWORD_RESET_COMPLETED',
-      actor: `user:${request.userId}`,
-      details: { userId: request.userId },
-    });
-
-    res.json({ success: true, message: 'Password reset successfully.' });
-  } catch (err: any) {
-    console.error('Reset password error:', err);
-    res.status(500).json({ error: 'Unable to reset password.' });
-  }
-});
-
-
-// Production endpoint aliases used by the Flutter client.
-app.post('/api/auth/forgot-password/request', async (req, res) => {
-  try {
-    const phone = normalizeLoginPhone(req.body?.mobile || req.body?.phone || '');
-    if (!phone) return res.status(400).json({ error: 'Enter a valid mobile number.' });
-    const [account] = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
-    if (!account) return res.status(404).json({ error: 'Mobile number not found.' });
-    const resetId = randomBytes(24).toString('hex'); const code = String(randomInt(100000, 1000000));
-    await db.insert(passwordResetRequests).values({ resetId, userId: account.id, codeHash: hashPassword(code), expiresAt: new Date(Date.now() + 15*60*1000) });
-    res.json({ success: true, resetId, message: 'Reset code sent.', ...(process.env.NODE_ENV === 'production' ? {} : { verificationCode: code }) });
-  } catch { res.status(500).json({ error: 'Unable to start password reset.' }); }
-});
-app.post('/api/auth/forgot-password/reset', async (req, res) => {
-  try {
-    const resetId=String(req.body?.resetId||'').trim(), code=String(req.body?.code||req.body?.otp||'').trim(), newPassword=String(req.body?.newPassword||'');
-    if(!/^\d{6}$/.test(code)) return res.status(400).json({error:'Invalid reset code.'});
-    if(newPassword.length<8) return res.status(400).json({error:'Password must be at least 8 characters.'});
-    const [r]=await db.select().from(passwordResetRequests).where(and(eq(passwordResetRequests.resetId,resetId),isNull(passwordResetRequests.usedAt))).limit(1);
-    if(!r) return res.status(400).json({error:'Invalid reset code.'});
-    if(r.expiresAt <= new Date()) return res.status(400).json({error:'Reset code expired.'});
-    if(!verifyPassword(code,r.codeHash)) return res.status(400).json({error:'Invalid reset code.'});
-    await db.update(users).set({passwordHash:hashPassword(newPassword)}).where(eq(users.id,r.userId));
-    await db.update(passwordResetRequests).set({usedAt:new Date()}).where(eq(passwordResetRequests.id,r.id));
-    await db.update(refreshSessions).set({revokedAt:new Date()}).where(and(eq(refreshSessions.userId,r.userId),isNull(refreshSessions.revokedAt)));
-    res.json({success:true,message:'Password reset successfully.'});
-  } catch { res.status(500).json({error:'Unable to reset password.'}); }
-});
+const adminRecovery=createAdminRecovery(pool);
+app.post('/api/auth/forgot-password',adminRecovery.request);
+app.post('/api/auth/forgot-password/request',adminRecovery.request);
+app.post('/api/auth/reset-password',adminRecovery.redeem);
+app.post('/api/auth/forgot-password/reset',adminRecovery.redeem);
+app.post('/api/admin/businesses/:id/recovery',requireAuth,requireAdmin,adminRecovery.issue);
 
 app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -775,18 +678,22 @@ app.get('/api/billing/summary', requireAuth, async (req: AuthRequest, res) => {
   } catch (err: any) { sendRuleError(res, err, 'Unable to load billing information.'); }
 });
 
+const paymentBilling=registerPaymentRoutes(app,pool,requireAuth,requireAdmin);
+
 app.post('/api/billing/purchase', requireAuth, async (req: AuthRequest, res) => {
   try {
     if (req.user?.role === 'admin') return res.status(403).json({ error: 'Use a business account to request a package.' });
     const packageId = Number(req.body?.packageId);
     const [pkg] = await db.select().from(subscriptionPackages).where(and(eq(subscriptionPackages.id, packageId), eq(subscriptionPackages.isActive, true))).limit(1);
     if (!pkg) return res.status(404).json({ error: 'Package is not available.' });
+    if(pkg.pricePaise>0)return res.status(402).json({error:'Use secure checkout to pay. Paid packages activate automatically after verification.',code:'PAYMENT_REQUIRED'});
     const [existingPending] = await db.select().from(userSubscriptions).where(and(
       eq(userSubscriptions.userId, req.user!.id), eq(userSubscriptions.packageId, packageId), eq(userSubscriptions.status, 'PENDING')
     )).limit(1);
     if (existingPending) return res.status(409).json({ error: 'This package request is already pending admin approval.' });
 
     const now = new Date();
+    if(pkg.packageType==='BASE'&&(await pool.query("SELECT 1 FROM billing_checkouts WHERE owner_user_id=$1 AND kind='AUTOPAY' AND status NOT IN ('CANCELLED','COMPLETED','EXPIRED') LIMIT 1",[req.user!.id])).rows.length)return res.status(409).json({error:'Turn off your existing AutoPay agreement before changing base packages.'});
     const currentAccess = await getPackageAccessSummary(req.user!.id);
     if (pkg.packageType === 'MESSAGE_ADDON' && !currentAccess.active) {
       return res.status(409).json({ error: 'Activate a base package before purchasing a message add-on.' });
@@ -839,7 +746,7 @@ app.get('/api/profile/monthly-analysis', requireAuth, async (req: AuthRequest, r
 });
 
 app.get('/api/account/status',requireAuth,async(req:AuthRequest,res)=>{
-  try{const [account]=await db.select().from(users).where(eq(users.id,req.user!.id)).limit(1);if(!account)return res.status(401).json({error:'Account unavailable.'});
+  try{const [account]=await db.select(accountStatusSelect).from(users).where(eq(users.id,req.user!.id)).limit(1);if(!account)return res.status(401).json({error:'Account unavailable.'});
     const access=await getPackageAccessSummary(account.id);res.json({status:account.approvalStatus,isActive:account.isActive,billingPending:access.pending.length>0,packageActive:access.active,pushConfigured:Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)});
   }catch(e:any){res.status(500).json({error:'Unable to load account status.'});}
 });
@@ -857,10 +764,10 @@ app.post('/api/account/deactivate', requireAuth, async(req:AuthRequest,res)=>{
     const [account]=await db.select().from(users).where(eq(users.id,req.user!.id)).limit(1);
     if(!account?.passwordHash||!verifyPassword(String(req.body?.password||''),account.passwordHash))return res.status(401).json({error:'Enter your correct current password.'});
     const now=new Date();
-    await db.transaction(async tx=>{
-      await tx.update(users).set({isActive:false,approvalStatus:'DEACTIVATED',deletionRequestedAt:null,purgeAfter:null}).where(eq(users.id,req.user!.id));
-      await tx.update(refreshSessions).set({revokedAt:now}).where(eq(refreshSessions.userId,req.user!.id));
-      await tx.update(automations).set({status:'CANCELLED',errorMessage:'Account deactivated.',updatedAt:now}).where(and(eq(automations.ownerUserId,req.user!.id),inArray(automations.status,['SCHEDULED','PAUSED'])));
+    await paymentBilling.closeAccount(req.user!.id,async c=>{
+      await c.query("UPDATE users SET is_active=FALSE,approval_status='DEACTIVATED',deletion_requested_at=NULL,purge_after=NULL WHERE id=$1",[req.user!.id]);
+      await c.query('UPDATE refresh_sessions SET revoked_at=$2 WHERE user_id=$1',[req.user!.id,now]);
+      await c.query("UPDATE automations SET status='CANCELLED',error_message='Account deactivated.',updated_at=$2 WHERE owner_user_id=$1 AND status IN ('SCHEDULED','PAUSED')",[req.user!.id,now]);
     });
     await pool.query('UPDATE biometric_credentials SET revoked_at=NOW() WHERE user_id=$1',[req.user!.id]);
     await pool.query('DELETE FROM push_devices WHERE user_id=$1',[req.user!.id]);
@@ -885,14 +792,11 @@ app.post('/api/account/delete', requireAuth, async (req: AuthRequest, res) => {
     const now = new Date();
     // Schedule slightly before the 30-day boundary; the hourly purge keeps retention at or below 30 days while the service is running.
     const purgeAfter = new Date(now.getTime() + (29 * 24 + 23) * 60 * 60 * 1000);
-    await db.update(users).set({
-      isActive: false,
-      approvalStatus: 'DELETION_PENDING',
-      deletionRequestedAt: now,
-      purgeAfter,
-    }).where(eq(users.id, req.user.id));
-    await db.update(refreshSessions).set({ revokedAt: now }).where(and(eq(refreshSessions.userId, req.user.id), isNull(refreshSessions.revokedAt)));
-    await db.update(automations).set({ status: 'CANCELLED', errorMessage: 'Account deletion requested.', updatedAt: now }).where(and(eq(automations.ownerUserId, req.user.id), inArray(automations.status, ['SCHEDULED','PROCESSING'])));
+    await paymentBilling.closeAccount(req.user.id,async c=>{
+      await c.query("UPDATE users SET is_active=FALSE,approval_status='DELETION_PENDING',deletion_requested_at=$2,purge_after=$3 WHERE id=$1",[req.user!.id,now,purgeAfter]);
+      await c.query('UPDATE refresh_sessions SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL',[req.user!.id,now]);
+      await c.query("UPDATE automations SET status='CANCELLED',error_message='Account deletion requested.',updated_at=$2 WHERE owner_user_id=$1 AND status IN ('SCHEDULED','PROCESSING')",[req.user!.id,now]);
+    });
     await pool.query('UPDATE biometric_credentials SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [req.user.id]);
     await db.insert(auditLogs).values({ action: 'ACCOUNT_DELETION_REQUESTED', actor: req.user.phone || String(req.user.id), details: { userId: req.user.id, purgeAfter: purgeAfter.toISOString() } });
     await createNotification({ targetRole: 'ADMIN', type: 'ACCOUNT', title: 'Business account deletion requested', message: `Business user ${req.user.name || req.user.id} requested account deletion. Data is scheduled for permanent deletion by ${purgeAfter.toISOString().slice(0,10)}.`, entityType: 'BUSINESS', entityId: req.user.id });
@@ -988,6 +892,7 @@ app.post('/api/admin/subscriptions/:id/activate', requireAuth, requireAdmin, asy
     const id=Number(req.params.id);
     const [request]=await db.select({subscription:userSubscriptions,pkg:subscriptionPackages}).from(userSubscriptions).innerJoin(subscriptionPackages,eq(userSubscriptions.packageId,subscriptionPackages.id)).where(eq(userSubscriptions.id,id)).limit(1);
     if(!request) return res.status(404).json({error:'Subscription request not found.'});
+    if(request.subscription.status!=='PENDING')return res.status(409).json({error:'Only a pending legacy request can be manually activated. Verified payments activate automatically.'});
     const now=new Date(); let endsAt=addMonthsUtc(now,request.pkg.durationMonths);
     if(request.pkg.packageType==='BASE') {
       await db.update(userSubscriptions).set({status:'CANCELLED',updatedAt:now}).where(and(eq(userSubscriptions.userId,request.subscription.userId),eq(userSubscriptions.status,'ACTIVE')));
@@ -1304,6 +1209,8 @@ app.post('/api/admin/businesses/:id/whatsapp/test', requireAuth, requireAdmin, a
     if (!business || business.role === 'admin') return res.status(404).json({ error: 'Business not found.' });
     const creds = await resolveWhatsAppCredentials(businessId);
     if (!creds.isFullyConfigured) return res.status(400).json({ error: 'This business has not saved complete WhatsApp credentials.' });
+    const [coexAccount]=await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,businessId)).limit(1);
+    if(coexAccount?.onboardingMode==='COEXISTENCE' && coexAccount.connectionStatus!=='CONNECTED')return res.status(409).json({error:'Reconnect with Meta to restore WhatsApp Business app Coexistence.'});
     const result = await WhatsAppService.testConnection(creds.phoneNumberId, creds.accessToken, creds.apiVersion);
     const [wa] = await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId, businessId)).limit(1);
     if (wa) await db.update(whatsappAccounts).set({
@@ -1311,7 +1218,7 @@ app.post('/api/admin/businesses/:id/whatsapp/test', requireAuth, requireAdmin, a
       displayPhoneNumber: result.phoneNumber || wa.displayPhoneNumber, verifiedName: result.verifiedName || wa.verifiedName,
       qualityRating: result.qualityRating || wa.qualityRating, lastConnectionError: result.success ? null : (result.error || 'Connection test failed.'),
       lastTestedAt: new Date(), updatedAt: new Date(),
-    }).where(eq(whatsappAccounts.id, wa.id));
+    }).where(and(eq(whatsappAccounts.id, wa.id),eq(whatsappAccounts.connectionStatus,wa.connectionStatus)));
     await db.insert(auditLogs).values({ action: 'ADMIN_WHATSAPP_TEST', actor: req.user?.phone || 'admin', details: { userId: businessId, success: result.success } });
     if (!result.success) return res.status(400).json({ success: false, error: result.error || 'Connection test failed.' });
     res.json({ success: true, phoneNumber: result.phoneNumber, verifiedName: result.verifiedName, qualityRating: result.qualityRating });
@@ -1469,7 +1376,7 @@ app.get('/api/dashboard/stats', requireAuth, async (req: AuthRequest, res) => {
       db.select({ val: count() }).from(messages).where(and(eq(messages.ownerUserId, ownerUserId), eq(messages.status, 'FAILED'), gte(messages.createdAt,todayStart), lte(messages.createdAt,todayEnd))),
       db.select({ val: count() }).from(messages).where(and(eq(messages.ownerUserId, ownerUserId), inArray(messages.status, ['DELIVERED','READ']), gte(messages.createdAt,todayStart), lte(messages.createdAt,todayEnd))),
       db.select({ val: count() }).from(messages).where(and(eq(messages.ownerUserId, ownerUserId), eq(messages.status, 'READ'), gte(messages.createdAt,todayStart), lte(messages.createdAt,todayEnd))),
-      db.select().from(messageTemplates).where(and(eq(messageTemplates.ownerUserId, ownerUserId), eq(messageTemplates.status,'APPROVED'))),
+      db.select(approvedTemplateIdentity).from(messageTemplates).where(and(eq(messageTemplates.ownerUserId, ownerUserId), eq(messageTemplates.status,'APPROVED'))),
       db.select({ val: count() }).from(contactGroups).where(eq(contactGroups.ownerUserId, ownerUserId)),
       db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId, ownerUserId)).limit(1),
       db.select({
@@ -1478,7 +1385,7 @@ app.get('/api/dashboard/stats', requireAuth, async (req: AuthRequest, res) => {
         variables: automations.variables, executedAt: automations.executedAt, errorMessage: automations.errorMessage,
         contactName: contacts.name, contactPhone: contacts.phone, contactOptIn: contacts.optIn,
         templateName: messageTemplates.name, templateLanguage: messageTemplates.language, templateStatus: messageTemplates.status,
-        templateComponents: messageTemplates.components,
+        templateComponents: sql`CASE WHEN ${automations.templateSnapshot} IS NOT NULL THEN '[]'::jsonb ELSE ${compactComponents(messageTemplates.components)} END`,
       }).from(automations)
         .innerJoin(contacts, eq(automations.contactId, contacts.id))
         .innerJoin(messageTemplates, eq(automations.templateId, messageTemplates.id))
@@ -1573,19 +1480,7 @@ app.post('/api/whatsapp/account', requireAuth, async (req: AuthRequest, res) => 
     const webhookVerifyToken = verifyInput && !isMaskedSecret(verifyInput) ? verifyInput : current.webhookVerifyToken;
 
     const secretValues = encryptedCredentialValues({ accessToken, metaAppSecret, webhookVerifyToken });
-    let row: any;
-    if (existing) {
-      [row] = await db.update(whatsappAccounts).set({
-        metaAppId, businessAccountId, phoneNumberId, businessPhone, metaBusinessId, apiVersion,
-        ...secretValues, status: 'DISCONNECTED', connectionStatus: 'SAVED', lastConnectionError: null, updatedAt: new Date(),
-      }).where(eq(whatsappAccounts.id, existing.id)).returning();
-    } else {
-      [row] = await db.insert(whatsappAccounts).values({
-        ownerUserId, metaAppId, businessAccountId, phoneNumberId, businessPhone, metaBusinessId, apiVersion,
-        metaAppSecret: secretValues.metaAppSecret || '', accessToken: secretValues.accessToken || '',
-        webhookVerifyToken: secretValues.webhookVerifyToken || '', status: 'DISCONNECTED', connectionStatus: 'SAVED',
-      }).returning();
-    }
+    const row = await saveBusinessNumber(ownerUserId, {metaAppId,businessAccountId,phoneNumberId,businessPhone,metaBusinessId,apiVersion,...secretValues,status:'DISCONNECTED',connectionStatus:'SAVED',lastConnectionError:null,updatedAt:new Date()}, true);
 
     await db.insert(auditLogs).values({
       action: 'WHATSAPP_CONFIG_UPDATED', actor: req.user?.phone || String(ownerUserId),
@@ -1609,6 +1504,8 @@ app.post('/api/whatsapp/test', requireAuth, async (req: AuthRequest, res) => {
     const apiVersion = String(req.body?.apiVersion || current.apiVersion || 'v21.0');
     if (!phoneNumberId || !accessToken) return res.status(400).json({ success: false, error: 'Enter your Phone Number ID and Access Token first.' });
 
+    const [saved]=await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,ownerUserId)).limit(1);
+    if(saved?.onboardingMode==='COEXISTENCE')return res.status(409).json({error:'Use the Coexistence connection screen to verify or reconnect this business.'});
     const testRes = await WhatsAppService.testConnection(phoneNumberId, accessToken, apiVersion);
     const [existing] = await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId, ownerUserId)).limit(1);
     if (existing) {
@@ -1903,25 +1800,15 @@ async function discoverMetaWhatsappAssets(cfg: any, accessToken: string, hints: 
 }
 
 async function initiateCoexistenceSync(userId:number,phoneId:string,accessToken:string,apiVersion:string) {
-  const client=await pool.connect();
-  try {
-    await client.query('SELECT pg_advisory_lock($1,$2)',[7301,userId]);
-    const rows=await client.query('SELECT coexistence_sync_requests FROM whatsapp_accounts WHERE owner_user_id=$1',[userId]);
-    const requests=rows.rows[0]?.coexistence_sync_requests||{};
-    for(const type of ['smb_app_state_sync','history']) {
-      if(requests[type])continue;
-      const result:any=await metaGraphJson(`https://graph.facebook.com/${apiVersion}/${phoneId}/smb_app_data`,{method:'POST',headers:{Authorization:`Bearer ${accessToken}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',sync_type:type})});
-      requests[type]=String(result.request_id||'accepted');
-      await client.query("UPDATE whatsapp_accounts SET coexistence_sync_requests=$2,coexistence_sync_status='REQUESTED',updated_at=NOW() WHERE owner_user_id=$1",[userId,JSON.stringify(requests)]);
-    }
-  }catch(e:any){await client.query("UPDATE whatsapp_accounts SET coexistence_sync_status='SYNC_ERROR',last_connection_error=$2 WHERE owner_user_id=$1",[userId,String(e.message)]);throw new Error('Coexistence connected, but data synchronization needs attention. Retry sync from GreetSync within 24 hours. '+e.message);}
-  finally{await client.query('SELECT pg_advisory_unlock($1,$2)',[7301,userId]);client.release();}
+  await requestCoexistenceSync(pool as any,userId,phoneId,async type =>
+    metaGraphJson(`https://graph.facebook.com/${encodeURIComponent(apiVersion)}/${encodeURIComponent(phoneId)}/smb_app_data`,{method:'POST',headers:{Authorization:`Bearer ${accessToken}`,'Content-Type':'application/json'},body:JSON.stringify({messaging_product:'whatsapp',sync_type:type})}));
 }
+
 app.post('/api/whatsapp/coexistence/sync',requireAuth,async(req:AuthRequest,res)=>{
   try{const [account]=await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,req.user!.id)).limit(1);
     if(account?.onboardingMode!=='COEXISTENCE')return res.status(400).json({error:'This account is not connected through Coexistence.'});
     const creds=await resolveWhatsAppCredentials(req.user!.id);await initiateCoexistenceSync(req.user!.id,account.phoneNumberId,creds.accessToken,account.apiVersion);
-    await db.update(whatsappAccounts).set({connectionStatus:'CONNECTED',status:'CONNECTED',lastConnectionError:null}).where(eq(whatsappAccounts.id,account.id));res.json({success:true});
+    res.json({success:true});
   }catch(e:any){sendRuleError(res,e,'Coexistence sync failed.');}
 });
 
@@ -1967,19 +1854,16 @@ async function finishMetaEmbeddedSignup(user: any, code: string, cfg: any, optio
     lastTestedAt: new Date(),
     updatedAt: new Date(),
   };
-  if (existing) {
-    await db.update(whatsappAccounts).set(values).where(eq(whatsappAccounts.id, existing.id));
-  } else {
-    await db.insert(whatsappAccounts).values({ ownerUserId: user.id, ...values });
-  }
-
-  if(isCoexistence) await pool.query("UPDATE whatsapp_accounts SET coexistence_sync_requests='{}'::jsonb WHERE owner_user_id=$1",[user.id]);
+  const savedAccount = await saveBusinessNumber(user.id, values);
   let subscribed = false;
   try {
-    await metaGraphJson(
+    const subscription = await metaGraphJson(
       `https://graph.facebook.com/${encodeURIComponent(cfg.apiVersion)}/${encodeURIComponent(assets.wabaId)}/subscribed_apps`,
-      { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type':'application/json' }, body:JSON.stringify(cfg.publicBaseUrl?{override_callback_uri:cfg.publicBaseUrl+'/webhooks/whatsapp',verify_token:decryptSecret(enc.webhookVerifyToken)||cfg.webhookVerifyToken}:{}) },
+      { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type':'application/json' }, body:JSON.stringify(cfg.publicBaseUrl?{override_callback_uri:cfg.publicBaseUrl+'/webhooks/whatsapp',verify_token:decryptSecret(savedAccount.webhookVerifyToken)||cfg.webhookVerifyToken}:{}) },
     );
+    if (subscription.success !== true) throw new Error('Meta did not confirm the WABA webhook subscription.');
+    const appWebhook=await checkAppWebhook({metaAppId:cfg.appId,metaAppSecret:cfg.appSecret,apiVersion:cfg.apiVersion},isCoexistence);
+    if(appWebhook.state!=='READY')throw new Error(appWebhook.warning || 'Verify the Meta app webhook fields before connecting.');
     subscribed = true;
   } catch (e: any) {
     await db.update(whatsappAccounts).set({connectionStatus:'CONNECTION_ERROR',lastConnectionError:'Webhook subscription failed. Reconnect before automation.'}).where(eq(whatsappAccounts.ownerUserId,user.id));
@@ -1988,9 +1872,11 @@ async function finishMetaEmbeddedSignup(user: any, code: string, cfg: any, optio
   let syncWarning:string|null=null;
   if(isCoexistence) {
     try { await initiateCoexistenceSync(user.id,assets.phoneNumberId,accessToken,cfg.apiVersion); }
-    catch { syncWarning='WhatsApp is connected, but shared contacts/history synchronization needs attention. Open WhatsApp Business in GreetSync to retry the permitted sync.'; }
+    catch(error:any) { syncWarning=String(error?.message||'WhatsApp is connected, but contact/history sharing is unconfirmed.'); }
   }
-  await db.update(whatsappAccounts).set({connectionStatus:'CONNECTED',status:'CONNECTED',lastConnectionError:syncWarning,updatedAt:new Date()}).where(eq(whatsappAccounts.ownerUserId,user.id));
+  await db.update(whatsappAccounts).set({connectionStatus:'CONNECTED',status:'CONNECTED',lastConnectionError:syncWarning,updatedAt:new Date()}).where(and(eq(whatsappAccounts.ownerUserId,user.id),eq(whatsappAccounts.connectionStatus,'CONNECTING')));
+  const [connectedAccount]=await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,user.id)).limit(1);
+  if(connectedAccount?.connectionStatus!=='CONNECTED')throw new Error('WhatsApp disconnected during signup. Reconnect before scheduling messages.');
 
   // Pull the business's real templates immediately so the account is ready for
   // automation as soon as onboarding finishes.
@@ -2027,7 +1913,7 @@ async function finishMetaEmbeddedSignup(user: any, code: string, cfg: any, optio
     subscribed,
     accessTokenStored: true,
     onboardingMode: isCoexistence ? 'COEXISTENCE' : 'CLOUD_API',
-    coexistenceSyncStatus: isCoexistence ? (syncWarning ? 'SYNC_ERROR' : 'REQUESTED') : 'NOT_REQUIRED',
+    coexistenceSyncStatus: connectedAccount.coexistenceSyncStatus,
     warning:syncWarning, wabaName:assets.wabaName, metaBusinessName:assets.businessName, metaBusinessId:assets.metaBusinessId, businessProfile:assets.businessProfile,
   };
 }
@@ -2207,7 +2093,7 @@ app.get('/meta/embedded-signup/callback', async (req,res)=>{
     const user:any=userResult[0];
     if(!user || user.role==='admin') throw new Error('Business account not found for this signup session.');
     const cfg=await metaPlatformConfig();
-    const result=await finishMetaEmbeddedSignup(user,code,cfg,{redirectUri:String(session.redirect_uri||'')});
+    const result=await finishMetaEmbeddedSignup(user,code,cfg,{redirectUri:String(session.redirect_uri||''),requireCoexistence:true});
     await pool.query(`UPDATE meta_embedded_signup_sessions SET status='CONNECTED',waba_id=$2,phone_number_id=$3,display_phone_number=$4,verified_name=$5,completed_at=NOW(),updated_at=NOW() WHERE session_id=$1`,[session.session_id,result.wabaId,result.phoneNumberId,result.displayPhoneNumber||null,result.verifiedName||null]);
     const phone=String(result.displayPhoneNumber||''); const name=String(result.verifiedName||'WhatsApp Business');
     return res.type('html').send(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:Arial;background:#f4fbf7;margin:0;padding:28px;color:#10231a}.card{max-width:520px;margin:40px auto;background:#fff;border-radius:22px;padding:26px;border:1px solid #dfece5;text-align:center}.ok{font-size:52px;color:#079455}.btn{display:block;margin-top:22px;padding:15px;border-radius:14px;background:#079455;color:#fff;text-decoration:none;font-weight:700}.muted{color:#667085}</style></head><body><div class="card"><div class="ok">✓</div><h2>WhatsApp Business Connected</h2><p><b>${name.replace(/[<>&]/g,'')}</b></p><p>${phone.replace(/[<>&]/g,'')}</p><p>GreetSync securely stored this business's WABA ID, Phone Number ID and encrypted access token. Approved templates are being synchronized and automations can now use this account.</p><p class="muted">You can close this browser if GreetSync does not open automatically.</p><a class="btn" href="greetsync://meta-connected">Return to GreetSync</a></div><script>setTimeout(()=>{location.href='greetsync://meta-connected'},900)</script></body></html>`);
@@ -2225,7 +2111,7 @@ app.post('/api/whatsapp/embedded-signup/complete', async (req,res)=>{
     if(!user || user.role==='admin') return res.status(401).json({error:'Embedded Signup session expired.'});
     const cfg=await metaPlatformConfig(); const code=String(req.body?.code||'').trim();
     if(!code) return res.status(400).json({error:'Meta authorization code is missing.'});
-    const result=await finishMetaEmbeddedSignup(user,code,cfg,{redirectUri:String(req.body?.redirectUri||'')});
+    const result=await finishMetaEmbeddedSignup(user,code,cfg,{redirectUri:String(req.body?.redirectUri||''),requireCoexistence:true});
     res.json(result);
   } catch(e:any){res.status(500).json({error:e.message||'Failed to complete Meta Embedded Signup.'});}
 });
@@ -2256,8 +2142,7 @@ app.put('/api/whatsapp/connection', requireAuth, async (req: AuthRequest, res) =
     const tokenIn=String(req.body?.accessToken??'').trim(), secretIn=String(req.body?.appSecret??req.body?.metaAppSecret??'').trim(), verifyIn=String(req.body?.webhookVerifyToken??'').trim();
     const accessToken=tokenIn&&!isMaskedSecret(tokenIn)?tokenIn:current.accessToken, metaAppSecret=secretIn&&!isMaskedSecret(secretIn)?secretIn:current.metaAppSecret, webhookVerifyToken=verifyIn&&!isMaskedSecret(verifyIn)?verifyIn:current.webhookVerifyToken;
     const enc=encryptedCredentialValues({accessToken,metaAppSecret,webhookVerifyToken}); let row:any;
-    if(existing){[row]=await db.update(whatsappAccounts).set({metaAppId,businessAccountId,phoneNumberId,businessPhone,metaBusinessId,apiVersion,...enc,connectionStatus:'SAVED',status:'DISCONNECTED',lastConnectionError:null,updatedAt:new Date()}).where(eq(whatsappAccounts.id,existing.id)).returning();}
-    else {[row]=await db.insert(whatsappAccounts).values({ownerUserId,metaAppId,businessAccountId,phoneNumberId,businessPhone,metaBusinessId,apiVersion,metaAppSecret:enc.metaAppSecret||'',accessToken:enc.accessToken||'',webhookVerifyToken:enc.webhookVerifyToken||'',connectionStatus:'SAVED',status:'DISCONNECTED'}).returning();}
+    row=await saveBusinessNumber(ownerUserId,{metaAppId,businessAccountId,phoneNumberId,businessPhone,metaBusinessId,apiVersion,...enc,connectionStatus:'SAVED',status:'DISCONNECTED',lastConnectionError:null,updatedAt:new Date()},true);
     res.json({success:true,credentialsStatus:'SAVED',connectionStatus:'SAVED',message:'WhatsApp Details Saved'});
   } catch(e:any){res.status(500).json({error:e.message||'Failed to save WhatsApp connection.'});}
 });
@@ -2266,6 +2151,8 @@ app.post('/api/whatsapp/connection/test', requireAuth, async (req: AuthRequest, 
     const ownerUserId=req.user!.id; const creds=await resolveWhatsAppCredentials(ownerUserId); const [acc]=await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,ownerUserId)).limit(1);
     if(!acc) return res.status(400).json({error:'Save WhatsApp details first.'});
     if(!creds.phoneNumberId||!creds.accessToken){await db.update(whatsappAccounts).set({connectionStatus:'CONNECTION_ERROR',lastConnectionError:'Phone Number ID and Access Token are required.',lastTestedAt:new Date()}).where(eq(whatsappAccounts.id,acc.id));return res.status(400).json({error:'Phone Number ID and Access Token are required. Your saved details were not deleted.'});}
+    const [coexAccount]=await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,req.user!.id)).limit(1);
+    if(coexAccount?.onboardingMode==='COEXISTENCE' && coexAccount.connectionStatus!=='CONNECTED')return res.status(409).json({error:'Reconnect with Meta to restore WhatsApp Business app Coexistence.'});
     const result=await WhatsAppService.testConnection(creds.phoneNumberId,creds.accessToken,creds.apiVersion);
     let webhookSetup:Awaited<ReturnType<typeof ensureDeliverySubscription>>|null=null;
     if(result.success){
@@ -2278,12 +2165,12 @@ app.post('/api/whatsapp/connection/test', requireAuth, async (req: AuthRequest, 
         if(webhookSetup.appWebhook.state==='ACTION_REQUIRED')throw new Error(webhookSetup.appWebhook.warning);
       }catch(error:any){result.success=false;result.error=error.message||'WhatsApp delivery subscription failed.';}
     }
-    await db.update(whatsappAccounts).set({connectionStatus:result.success?'CONNECTED':'CONNECTION_ERROR',status:result.success?'CONNECTED':'ERROR',lastConnectionError:result.success?null:(result.error||'Connection test failed.'),displayPhoneNumber:result.phoneNumber||acc.displayPhoneNumber,verifiedName:result.verifiedName||acc.verifiedName,qualityRating:result.qualityRating||acc.qualityRating,lastTestedAt:new Date(),updatedAt:new Date()}).where(eq(whatsappAccounts.id,acc.id));
+    await db.update(whatsappAccounts).set({connectionStatus:result.success?'CONNECTED':'CONNECTION_ERROR',status:result.success?'CONNECTED':'ERROR',lastConnectionError:result.success?null:(result.error||'Connection test failed.'),displayPhoneNumber:result.phoneNumber||acc.displayPhoneNumber,verifiedName:result.verifiedName||acc.verifiedName,qualityRating:result.qualityRating||acc.qualityRating,lastTestedAt:new Date(),updatedAt:new Date()}).where(and(eq(whatsappAccounts.id,acc.id),eq(whatsappAccounts.connectionStatus,acc.connectionStatus)));
     if(!result.success) return res.status(400).json({success:false,connectionStatus:'CONNECTION_ERROR',error:result.error||'Connection test failed. Saved credentials were kept.'});
     res.json({success:true,connectionStatus:'CONNECTED',displayPhoneNumber:result.phoneNumber,verifiedName:result.verifiedName,qualityRating:result.qualityRating,deliveryUpdatesSubscribed:true,webhookSetup,message:webhookSetup?.appWebhook.state==='READY'?'WhatsApp verified. Callback URL and the app messages field are confirmed.':'WABA callback confirmed. '+(webhookSetup?.appWebhook.warning||'Check the app messages field in Meta App Dashboard.')});
   } catch(e:any){res.status(500).json({error:e.message||'Connection test failed. Saved credentials were kept.'});}
 });
-app.delete('/api/whatsapp/connection', requireAuth, async (req:AuthRequest,res)=>{try{await db.delete(whatsappAccounts).where(eq(whatsappAccounts.ownerUserId,req.user!.id));res.json({success:true});}catch(e:any){res.status(500).json({error:e.message||'Failed to disconnect WhatsApp.'});}});
+app.delete('/api/whatsapp/connection', requireAuth, async (req:AuthRequest,res)=>{try{await db.update(whatsappAccounts).set({connectionStatus:'DISCONNECTED',status:'DISCONNECTED',updatedAt:new Date()}).where(eq(whatsappAccounts.ownerUserId,req.user!.id));res.json({success:true,message:'Automation disconnected. To remove Meta pairing, use WhatsApp Business Settings > Account > Business Platform.'});}catch(e:any){res.status(500).json({error:e.message||'Failed to disconnect WhatsApp.'});}});
 
 app.get('/api/whatsapp/connection/readiness', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -2360,6 +2247,11 @@ function validIsoBirthDate(value: unknown): string | null {
   }
   return text;
 }
+
+app.get('/api/contacts/audience',requireAuth,async(req:AuthRequest,res)=>{
+ try{res.json(await db.select(sendingContactSelect).from(contacts).where(eq(contacts.ownerUserId,req.user!.id)).orderBy(asc(contacts.name),asc(contacts.id)));}
+ catch{res.status(503).json({error:'Contact selection is temporarily unavailable.'});}
+});
 
 app.get('/api/contacts', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -2732,9 +2624,9 @@ app.get('/api/contact-groups/:id', requireAuth, async (req: AuthRequest, res) =>
       phone: contacts.phone,
       optIn: contacts.optIn,
       dob: contacts.dob,
-      avatarData: contacts.avatarData,
+      avatarData: req.query.purpose==='audience'?sql<string|null>`NULL`:contacts.avatarData,
     }).from(contactGroupMembers).innerJoin(contacts, eq(contactGroupMembers.contactId, contacts.id))
-      .where(eq(contactGroupMembers.groupId,id));
+      .where(and(eq(contactGroupMembers.groupId,id),eq(contacts.ownerUserId,req.user!.id)));
     res.json({ group, members: members.map(member=>({...member,name:contactName(member.name)})) });
   } catch (err: any) { res.status(500).json({ error: err.message || 'Failed to load group.' }); }
 });
@@ -2887,7 +2779,7 @@ function resolveTemplateVariablesForContact(components:any[], supplied:unknown, 
   };
   for(const [key,value] of Object.entries(input)){
     let text=String(value??'').trim();
-    for(const [marker,replacement] of Object.entries(markerValues)) text=text.replace(new RegExp(`\{\{${marker}\}\}`,'gi'),replacement);
+    text=resolveRecipientMarkers(text,markerValues);
     if(text) result[String(key)]=text;
   }
   for(const requirement of extractTemplateVariableRequirements(components)){
@@ -2945,14 +2837,16 @@ app.get('/api/template-suggestions', requireAuth, async (req:AuthRequest,res)=>{
   } catch(e:any){res.status(500).json({error:e.message||'Failed to load template suggestions.'});}
 });
 
+// Lists carry message metadata; media is fetched for one opened template.
+
 // GET message templates
 const getTemplatesHandler = async (req: AuthRequest, res: any) => {
   try {
     if (!isDatabaseConnected) return res.status(503).json({ error: 'Database is not connected.' });
     if (req.user?.role === 'admin') {
-      return res.json(await db.select().from(messageTemplates).orderBy(desc(messageTemplates.updatedAt)));
+      return res.json(await db.select(templateListSelect).from(messageTemplates).orderBy(desc(messageTemplates.updatedAt)));
     }
-    const list = await db.select().from(messageTemplates).where(eq(messageTemplates.ownerUserId, req.user!.id)).orderBy(desc(messageTemplates.updatedAt));
+    const list = await db.select(templateListSelect).from(messageTemplates).where(eq(messageTemplates.ownerUserId, req.user!.id)).orderBy(desc(messageTemplates.updatedAt));
     // Approved templates are shown only when they are tied to a real Meta template id for this business. Local DRAFT/PENDING/REJECTED rows remain visible.
     // DELETED is an internal archive state used when message history still references a template.
     res.json(list.filter((row:any) => {
@@ -2967,6 +2861,18 @@ app.get('/api/whatsapp/templates', requireAuth, getTemplatesHandler);
 app.get('/api/templates', requireAuth, getTemplatesHandler);
 
 // SYNC templates from the logged-in business user's Meta account.
+app.get('/api/whatsapp/templates/:id', requireAuth, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({error:'Invalid template ID.'});
+  try {
+    const scope = req.user?.role === 'admin' ? eq(messageTemplates.id,id) : and(eq(messageTemplates.id,id),eq(messageTemplates.ownerUserId,req.user!.id));
+    const [row] = await db.select().from(messageTemplates).where(scope).limit(1);
+    if (!row) return res.status(404).json({error:'Template not found.'});
+    res.set('Cache-Control','private, no-store');
+    return res.json(row);
+  } catch (_) { return res.status(503).json({error:'Unable to load this template. Please retry.'}); }
+});
+
 app.post('/api/whatsapp/templates/sync', requireAuth, requireActiveBusinessPackage, async (req: AuthRequest, res) => {
   try {
     if (req.user?.role === 'admin') return res.status(403).json({ error: 'Template sync is performed from a business account.' });
@@ -3350,28 +3256,40 @@ app.post('/api/whatsapp/templates/seed-defaults', requireAuth, (_req: AuthReques
    6. AUTOMATIONS & SCHEDULING
    ========================================================================= */
 
-const automationSelect = {
-  id: automations.id,
-  ownerUserId: automations.ownerUserId,
-  contactId: automations.contactId,
-  templateId: automations.templateId,
-  variables: automations.variables,
-  scheduledAt: automations.scheduledAt,
-  timezone: automations.timezone,
-  status: automations.status,
-  templateSnapshot: automations.templateSnapshot,
-  sendRequestId: automations.sendRequestId,
-  executedAt: automations.executedAt,
-  errorMessage: automations.errorMessage,
-  createdAt: automations.createdAt,
-  contactName: contacts.name,
-  contactPhone: contacts.phone,
-  contactOptIn: contacts.optIn,
-  templateName: messageTemplates.name,
-  templateLanguage: messageTemplates.language,
-  templateStatus: messageTemplates.status,
-  templateComponents: messageTemplates.components,
-};
+const automationSelect = automationListSelect;
+
+// Small status-only reads never fetch message/template/media bodies.
+app.get('/api/admin/traffic',requireAuth,requireAdmin,(_req,res)=>res.json(trafficMetrics.snapshot()));
+
+app.get('/api/automation-statuses',requireAuth,async(req:AuthRequest,res)=>{
+ try{
+  const owner=req.user!.role==='admin'?null:req.user!.id;
+  const rows=await readAutomationStatuses(pool,owner,req.query.ids);
+  res.set('Cache-Control','private, no-store');res.json(rows);
+ }catch(error:any){res.status(error.statusCode===400?400:503).json({error:error.statusCode===400?error.message:'Message status is temporarily unavailable.'});}
+});
+
+app.get('/api/automation-summary',requireAuth,async(req:AuthRequest,res)=>{
+ try{res.set('Cache-Control','private, no-store');res.json(await readAutomationSummary(pool,req.user!.role==='admin'?null:req.user!.id));}
+ catch{res.status(503).json({error:'Message totals are temporarily unavailable.'});}
+});
+
+app.get('/api/automation-batches',requireAuth,async(req:AuthRequest,res)=>{
+ try{res.set('Cache-Control','private, no-store');res.json(await readAutomationBatches(pool,req.user!.role==='admin'?null:req.user!.id,req.query));}
+ catch(e:any){res.status(e.statusCode===400?400:503).json({error:e.statusCode===400?e.message:'Message batches are temporarily unavailable.'});}
+});
+
+app.get('/api/automations/feed',requireAuth,async(req:AuthRequest,res)=>{
+ try{res.set('Cache-Control','private, no-store');res.json(await readAutomationPage(db,req.user!.role==='admin'?null:req.user!.id,req.query));}
+ catch(e:any){res.status(e.statusCode===400?400:503).json({error:e.statusCode===400?e.message:'Message history is temporarily unavailable.'});}
+});
+app.get('/api/automation-reminders',requireAuth,async(req:AuthRequest,res)=>{
+ try{const rows=await db.select({id:automations.id,contactId:automations.contactId,templateId:automations.templateId,scheduledAt:automations.scheduledAt,timezone:automations.timezone,status:automations.status,contactName:contacts.name,templateName:messageTemplates.name})
+ .from(automations).innerJoin(contacts,eq(automations.contactId,contacts.id)).innerJoin(messageTemplates,eq(automations.templateId,messageTemplates.id))
+ .where(and(eq(automations.ownerUserId,req.user!.id),eq(automations.status,'SCHEDULED'),gte(automations.scheduledAt,new Date())))
+ .orderBy(asc(automations.scheduledAt),asc(automations.id)).limit(64);res.json(rows);}
+ catch{res.status(503).json({error:'Reminders are temporarily unavailable.'});}
+});
 
 app.get('/api/automations', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -3379,8 +3297,8 @@ app.get('/api/automations', requireAuth, async (req: AuthRequest, res) => {
       .innerJoin(contacts, eq(automations.contactId, contacts.id))
       .innerJoin(messageTemplates, eq(automations.templateId, messageTemplates.id));
     const list = req.user?.role === 'admin'
-      ? await base.orderBy(desc(automations.scheduledAt))
-      : await base.where(eq(automations.ownerUserId, req.user!.id)).orderBy(desc(automations.scheduledAt));
+      ? await base.orderBy(desc(automations.createdAt), desc(automations.id))
+      : await base.where(eq(automations.ownerUserId, req.user!.id)).orderBy(desc(automations.createdAt), desc(automations.id));
     res.json(list);
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to load automations.' });
@@ -3428,42 +3346,49 @@ app.post('/api/automations', requireAuth, requireActiveBusinessPackage, async (r
     if (req.user?.role === 'admin') return res.status(403).json({ error: 'Create automations from a business account.' });
     const rawIds = Array.isArray(req.body?.contactIds) ? req.body.contactIds : [req.body?.contactId];
     const contactIds: number[] = [...new Set<number>(rawIds.map((value: unknown) => Number(value)).filter((value: number) => Number.isInteger(value) && value > 0))];
-    const tId = Number(req.body?.templateId), variables = req.body?.variables || {}, scheduledAt = req.body?.scheduledAt, timezone = String(req.body?.timezone || 'Asia/Kolkata');
+    const tId = Number(req.body?.templateId), variables = {...(req.body?.variables || {}),__audience_label:String(req.body?.audienceLabel||'Selected contacts').trim().slice(0,240)}, scheduledAt = req.body?.scheduledAt, timezone = String(req.body?.timezone || 'Asia/Kolkata');
     if (!contactIds.length || !tId || !scheduledAt) return res.status(400).json({ error: 'Audience, template and scheduled date/time are required.' });
+    validateAudience(contactIds);
     const targetDate = new Date(scheduledAt);
     if (Number.isNaN(targetDate.getTime())) return res.status(400).json({ error: 'Invalid scheduled date or time.' });
     if (targetDate.getTime() <= Date.now()) return res.status(400).json({ error: 'Schedule must be in the future.' });
     const retryOf=await retryReference(req.user!.id,req.body?.retryOfAutomationId,contactIds,req.body?.duplicateAcknowledged===true);
     if(retryOf)Object.assign(variables,{__retry_of:retryOf});
-    await assertAutomationCapacity(req.user!.id, contactIds.length);
-    await assertMessageCapacity(req.user!.id, contactIds.length, { reserveScheduled: true, scheduledAt: targetDate });
-    const [template] = await db.select().from(messageTemplates).where(and(eq(messageTemplates.id,tId),eq(messageTemplates.ownerUserId,req.user!.id))).limit(1);
+    const [template] = await db.select(templateListSelect).from(messageTemplates).where(and(eq(messageTemplates.id,tId),eq(messageTemplates.ownerUserId,req.user!.id))).limit(1);
     if (!template) return res.status(404).json({ error: 'Template not found in your business.' });
     if (template.status !== 'APPROVED') return res.status(400).json({ error: 'Selected template is not Meta-approved yet.' });
     const headerError = templateHeaderError(template.components as any[], variables, targetDate);
     if (headerError) return res.status(400).json({error:headerError});
-    const selectedContacts = await db.select().from(contacts).where(and(eq(contacts.ownerUserId,req.user!.id),inArray(contacts.id,contactIds)));
+    const selectedContacts = await db.select(sendingContactSelect).from(contacts).where(and(eq(contacts.ownerUserId,req.user!.id),inArray(contacts.id,contactIds)));
     if (selectedContacts.length !== contactIds.length) return res.status(400).json({ error: 'One or more selected contacts do not belong to your business.' });
     const invalid = selectedContacts.find(c=>!c.optIn);
     if(invalid) return res.status(400).json({ error: `${invalid.name} has not opted in to WhatsApp messages.` });
     // Validate every recipient before writing any jobs; a later missing variable
     // must not leave a partially scheduled batch that repeats when retried.
-    const [business]=await db.select().from(users).where(eq(users.id,req.user!.id)).limit(1);
-    const jobs=selectedContacts.map(contact => ({ownerUserId:req.user!.id,contactId:contact.id,templateId:template.id,
-      templateSnapshot:previewSnapshot(template),variables:resolveTemplateVariablesForContact(template.components as any[], variables, {...contact,name:contactName(contact.name)}, targetDate, business),
-      scheduledAt:targetDate,timezone,status:'SCHEDULED'}));
-    const created=await db.insert(automations).values(jobs).returning();
-    await db.insert(auditLogs).values({action:'AUTOMATION_SCHEDULED',actor:req.user!.phone,details:{automationIds:created.map(x=>x.id),contactIds,templateId:tId,scheduledAt:targetDate.toISOString(),timezone}});
+    const [business]=await db.select(sendingBusinessSelect).from(users).where(eq(users.id,req.user!.id)).limit(1);
+    const requestId=String(req.body?.requestId||randomBytes(16).toString('hex'));
+    if(!/^[A-Za-z0-9_-]{8,128}$/.test(requestId))return res.status(400).json({error:'Invalid schedule request ID.'});
+    const recipients=selectedContacts.map(contact=>({contact,vars:{...resolveTemplateVariablesForContact(template.components as any[],variables,{...contact,name:contactName(contact.name)},targetDate,business),__requested_schedule_at:targetDate.toISOString()}}));
+    const result=await enqueueSendNowBatch(db,req.user!.id,requestId,template,recipients,async(count,tx)=>{
+      await assertAutomationCapacity(req.user!.id,count,tx);
+      await assertMessageCapacity(req.user!.id,count,{reserveScheduled:true,scheduledAt:targetDate},tx);
+    },{at:targetDate,timezone});
+    const ids=result.map(row=>row.automationId);
+    const created=ids.length?await db.select(automationSelect).from(automations).innerJoin(contacts,eq(automations.contactId,contacts.id)).innerJoin(messageTemplates,eq(automations.templateId,messageTemplates.id))
+      .where(and(eq(automations.ownerUserId,req.user!.id),inArray(automations.id,ids))).orderBy(desc(automations.id)).limit(req.body?.compactResults===true?50:2000):[];
+    if(result.some(row=>!row.replayed)) try { await db.insert(auditLogs).values({action:'AUTOMATION_SCHEDULED',actor:req.user!.phone,details:{automationIds:ids,contactIds,templateId:tId,scheduledAt:targetDate.toISOString(),timezone}});
     await createNotification({
       userId: req.user!.id,
       targetRole: 'BUSINESS',
       type: 'AUTOMATION',
       title: 'Automation scheduled',
-      message: `${created.length} message${created.length === 1 ? '' : 's'} scheduled using ${template.name}.`,
+      message: `${result.filter(row=>row.status==='SCHEDULED').length} queued; ${result.filter(row=>row.status==='FAILED').length} failed validation using ${template.name}.`,
       entityType: 'AUTOMATION',
       entityId: created[0]?.id || null,
     });
-    res.status(201).json({success:true,count:created.length,automations:created,automation:created[0]||null});
+    } catch { console.warn('[Schedule] Queue committed; notification/audit refresh pending.'); }
+    const confirmed=created;
+    res.status(201).json({success:true,requestId,count:result.length,queued:result.filter(row=>row.status==='SCHEDULED').length,failed:result.filter(row=>row.status==='FAILED').length,results:result.filter(row=>row.status==='FAILED').slice(0,50),previewCount:confirmed.length,automations:confirmed,automation:confirmed[0]||null});
   } catch(err:any){sendRuleError(res,err,'Failed to schedule automation.');}
 });
 
@@ -3541,19 +3466,19 @@ const sendNowHandler=async(req:AuthRequest,res:any)=>{
     let ids:number[]=(Array.isArray(req.body?.contactIds)?req.body.contactIds:[req.body?.contactId]).map(Number).filter((x:number)=>Number.isInteger(x)&&x>0);
     const groupIds:number[]=(Array.isArray(req.body?.groupIds)?req.body.groupIds:[]).map(Number).filter(Boolean);
     if(groupIds.length){const rows=await db.select({id:contactGroupMembers.contactId}).from(contactGroupMembers).innerJoin(contactGroups,eq(contactGroupMembers.groupId,contactGroups.id)).where(and(eq(contactGroups.ownerUserId,userId),inArray(contactGroupMembers.groupId,groupIds)));ids.push(...rows.map(r=>r.id));}
-    ids=[...new Set(ids)];if(!ids.length||ids.length>500)return res.status(400).json({error:'Select between 1 and 500 contacts.'});
-    const [template]=await db.select().from(messageTemplates).where(and(eq(messageTemplates.id,Number(req.body?.templateId)),eq(messageTemplates.ownerUserId,userId))).limit(1);
+    ids=[...new Set(ids)];validateAudience(ids);
+    const [template]=await db.select(templateListSelect).from(messageTemplates).where(and(eq(messageTemplates.id,Number(req.body?.templateId)),eq(messageTemplates.ownerUserId,userId))).limit(1);
     if(!template||template.status!=='APPROVED')return res.status(400).json({error:'Select a Meta-approved template from your business.'});
-    const vars={...(req.body?.variables||{}),__send_now:'true'};
+    const vars={...(req.body?.variables||{}),__send_now:'true',__audience_label:String(req.body?.audienceLabel||'Selected contacts').trim().slice(0,240)};
     const retryOf=await retryReference(userId,req.body?.retryOfAutomationId,ids,req.body?.duplicateAcknowledged===true);
     if(retryOf)Object.assign(vars,{__retry_of:retryOf});
     const headerError=templateHeaderError(template.components as any[],vars);if(headerError)return res.status(400).json({error:headerError});
-    const recipients=await db.select().from(contacts).where(and(eq(contacts.ownerUserId,userId),inArray(contacts.id,ids)));
+    const recipients=await db.select(sendingContactSelect).from(contacts).where(and(eq(contacts.ownerUserId,userId),inArray(contacts.id,ids)));
     if(recipients.length!==ids.length)return res.status(400).json({error:'A selected contact does not belong to your business.'});
     const requestId=String(req.body?.requestId||randomBytes(16).toString('hex'));
     if(!/^[A-Za-z0-9_-]{8,128}$/.test(requestId))return res.status(400).json({error:'Invalid send request ID.'});
     // Resolve the entire batch before sending any recipient.
-    const [business]=await db.select().from(users).where(eq(users.id,userId)).limit(1);
+    const [business]=await db.select(sendingBusinessSelect).from(users).where(eq(users.id,userId)).limit(1);
     const eligible=recipients.filter(c=>c.optIn).map(contact=>({contact,vars:resolveTemplateVariablesForContact(template.components as any[],vars,{...contact,name:contactName(contact.name)},new Date(),business)}));
     const creds=await resolveWhatsAppCredentials(userId);if(!creds.isFullyConfigured)return res.status(400).json({error:'Connect your WhatsApp Business account first.'});
     const results:any[]=recipients.filter(c=>!c.optIn).map(c=>({contactId:c.id,name:c.name,status:'SKIPPED',error:'No WhatsApp consent'}));
@@ -3569,10 +3494,14 @@ const sendNowHandler=async(req:AuthRequest,res:any)=>{
     results.push(...await enqueueSendNowBatch(db,userId,requestId,template,ready,
       (count,tx)=>assertMessageCapacity(userId,count,{reserveScheduled:true,scheduledAt:new Date()},tx)));
     // A normal worker poll executes these durable jobs even after the app closes.
-    res.status(202).json({success:true,requestId,total:results.length,queued:results.filter(r=>r.status==='SCHEDULED').length,
+    const committedIds=results.map(row=>row.automationId).filter((id:any)=>Number.isInteger(id));
+    const confirmed=committedIds.length?await db.select(automationSelect).from(automations)
+      .innerJoin(contacts,eq(automations.contactId,contacts.id)).innerJoin(messageTemplates,eq(automations.templateId,messageTemplates.id))
+      .where(and(eq(automations.ownerUserId,userId),inArray(automations.id,committedIds))).orderBy(desc(automations.id)).limit(req.body?.compactResults===true?50:2000):[];
+    res.status(202).json({success:true,requestId,automations:confirmed,total:results.length,queued:results.filter(r=>r.status==='SCHEDULED').length,
       sent:results.filter(r=>['SENT','DELIVERED','READ'].includes(r.status)).length,failed:results.filter(r=>r.status==='FAILED').length,
       accepted:results.filter(r=>r.status==='ACCEPTED').length,processing:results.filter(r=>r.status==='PROCESSING').length,
-      skipped:results.filter(r=>r.status==='SKIPPED').length,results});
+      skipped:results.filter(r=>r.status==='SKIPPED').length,resultsTruncated:req.body?.compactResults===true,results:req.body?.compactResults===true?results.filter(r=>['FAILED','SKIPPED'].includes(r.status)).slice(0,50):results});
   }catch(err:any){sendRuleError(res,err,'Unable to send messages.');}
 };
 app.post('/api/whatsapp/send',requireAuth,requireActiveBusinessPackage,sendNowHandler);
@@ -3773,7 +3702,7 @@ const whatsappWebhookHandler=async(req:any,res:any)=>{
     const signature=String(req.headers['x-hub-signature-256']||'');
     const raw=req.rawBody||Buffer.alloc(0);
     if(!matchesWebhookSignature(raw,signature,cfg.appSecret)){
-      const ids=Array.isArray(req.body?.entry)?req.body.entry.map((entry:any)=>String(entry.id||'')):[];
+      const ids=Array.isArray(req.body?.entry)?req.body.entry.flatMap((entry:any)=>(entry.changes||[]).map((change:any)=>effectiveWebhookWaba(String(entry.id||''),change))):[];
       const result=await pool.query('SELECT business_account_id,phone_number_id,meta_app_secret FROM whatsapp_accounts WHERE business_account_id=ANY($1::text[])',[ids]);
       const accounts=result.rows.map((a:any)=>({...a,secret:String(decryptSecret(a.meta_app_secret)||'').trim()}));
       if(!authorizeAccountWebhook(raw,signature,req.body,accounts))return res.status(401).send('Invalid signature or account scope.');
@@ -3822,9 +3751,9 @@ for (const slug of ['privacy-policy', 'terms-and-conditions']) {
 
 app.get('/api/health', async (_req, res) => {
   try {
-    await pool.query('SELECT 1');
+    if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-free-20261023',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-more-payment-setup-20261201',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});

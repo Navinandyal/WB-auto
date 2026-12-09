@@ -1,3 +1,4 @@
+import '../core/profile_validation.dart';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
@@ -53,18 +54,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     return null;
   }
 
-  String? _nameValidator(String? value) {
-    final name = value?.trim() ?? '';
-    if (name.isEmpty) return 'Full name is required';
-    if (name.length < 2 || name.length > 80) return 'Enter a valid full name';
-    if (!RegExp(
-      r"^[\p{L}][\p{L}\p{M} .'-]{1,79}$",
-      unicode: true,
-    ).hasMatch(name)) {
-      return 'Use letters, spaces, apostrophes, periods and hyphens only';
-    }
-    return null;
-  }
+  String? _nameValidator(String? value) => profileNameError(value);
 
   Future<void> _pickBusinessLogo() async {
     final result = await FilePicker.platform.pickFiles(
@@ -103,13 +93,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     });
   }
 
-  String? _emailValidator(String? value) {
-    final v = value?.trim() ?? '';
-    if (v.isEmpty) return null;
-    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v))
-      return 'Enter a valid email address';
-    return null;
-  }
+  String? _emailValidator(String? value) => profileEmailError(value);
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;

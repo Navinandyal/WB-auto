@@ -113,7 +113,7 @@ class _ConnectionBody extends ConsumerWidget {
             icon: Icons.tune_rounded,
             title: 'Manual Credential Setup',
             subtitle:
-                'POC mode. Enter this business\'s Meta/WABA credentials. Values are saved first and verified second.',
+                'Enter your Meta App ID, WABA ID, Phone Number ID and access token. Save the details, then verify the connection.',
             button: 'Enter Credentials',
             onTap: () => Navigator.push(
               context,
@@ -204,6 +204,23 @@ class _ConnectionBody extends ConsumerWidget {
           ],
           const SizedBox(height: 14),
           FilledButton.icon(
+            onPressed: () async {
+              final connected = await Navigator.push<bool>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const MetaEmbeddedSignupScreen(),
+                ),
+              );
+              if (connected == true) {
+                ref.invalidate(whatsappAccountProvider);
+                ref.invalidate(dashboardProvider);
+              }
+            },
+            icon: const Icon(Icons.link_rounded),
+            label: const Text('Reconnect with Meta'),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
             onPressed: () => _test(context, ref),
             icon: const Icon(Icons.verified_rounded),
             label: Text(
@@ -213,7 +230,7 @@ class _ConnectionBody extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 10),
-          OutlinedButton.icon(
+          if (data['onboardingMode'] != 'COEXISTENCE') OutlinedButton.icon(
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -221,7 +238,7 @@ class _ConnectionBody extends ConsumerWidget {
               ),
             ),
             icon: const Icon(Icons.edit_outlined),
-            label: const Text('Edit Saved Details'),
+            label: const Text('Edit Manual Credentials'),
           ),
           const SizedBox(height: 10),
           TextButton.icon(
@@ -288,7 +305,7 @@ class _ConnectionBody extends ConsumerWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Disconnect WhatsApp?'),
         content: const Text(
-          'This removes the saved WhatsApp connection for this business. Existing contacts and automations are not deleted.',
+          'This stops GreetSync automation and keeps your connection history. To remove Meta pairing, disconnect Business Platform in your WhatsApp Business app. Contacts and automations are not deleted.',
         ),
         actions: [
           TextButton(

@@ -1,3 +1,5 @@
+Razorpay payments and optional AutoPay: read **../RAZORPAY_START_HERE.md**. Paid packages activate automatically after backend verification.
+
 # GreetSync Flutter
 
 ## Current login flow

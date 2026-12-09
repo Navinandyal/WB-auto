@@ -1,0 +1,7 @@
+{
+  "provider": "render",
+  "databaseProvider": "supabase",
+  "serviceId": "",
+  "backendUrl": "",
+  "customDomainVerified": false
+}

@@ -430,7 +430,8 @@ class AdminTemplateDetailScreen extends StatelessWidget {
 }
 
 class AdminAutomationsScreen extends ConsumerStatefulWidget {
-  const AdminAutomationsScreen({super.key, this.businessId});
+  const AdminAutomationsScreen({super.key, this.businessId,this.initialRange='7 days',this.initialStatus='ALL'});
+  final String initialRange,initialStatus;
   final int? businessId;
   @override
   ConsumerState<AdminAutomationsScreen> createState() =>
@@ -456,6 +457,7 @@ class _AdminAutomationsScreenState
   void initState() {
     super.initState();
     businessId = widget.businessId;
+    range=widget.initialRange;status=widget.initialStatus;
     _load();
   }
 
@@ -520,249 +522,82 @@ class _AdminAutomationsScreenState
 
   @override
   Widget build(BuildContext context) {
-    final summary = data?['summary'] as Map? ?? {};
-    final rows = (data?['items'] as List? ?? const [])
-        .whereType<Map>()
-        .map((v) => v.cast<String, dynamic>())
-        .toList();
-    final daily = (data?['daily'] as List? ?? const [])
-        .whereType<Map>()
-        .toList();
-    final total = (data?['total'] as num? ?? 0).toInt();
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const AdminHeader(
-            'Scheduled messages',
-            'See scheduled and sent messages by business, recipient and day.',
-            icon: Icons.schedule_send_outlined,
-          ),
-          if (widget.businessId == null) ...[
-            AdminBusinessFilter(
-              selected: businessId,
-              onChanged: (v) => _filter(() => businessId = v),
-            ),
-            const SizedBox(height: 14),
+    final summary=data?['summary'] as Map? ?? {};
+    final rows=(data?['items'] as List? ?? const []).whereType<Map>().map((row)=>row.cast<String,dynamic>()).toList();
+    final daily=(data?['daily'] as List? ?? const []).whereType<Map>().toList();
+    final total=(data?['total'] as num? ?? 0).toInt();
+    final accent=Theme.of(context).colorScheme.primary;
+    return RefreshIndicator(onRefresh:_load,child:ListView(physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(18),children:[
+      const AdminHeader('Scheduled messages','Track every business, recipient and delivery result.',icon:Icons.schedule_send_rounded),
+      Card(margin:const EdgeInsets.only(bottom:18),child:ExpansionTile(
+        initiallyExpanded:false,leading:Icon(Icons.filter_alt_outlined,color:accent),title:const Text('Filters',style:TextStyle(fontWeight:FontWeight.w800)),
+        subtitle:Text('$range · ${businessId==null?'All businesses':'Selected business'}',style:const TextStyle(fontSize:12)),
+        children:[Padding(padding:const EdgeInsets.fromLTRB(16,0,16,18),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          if(widget.businessId==null)...[AdminBusinessFilter(selected:businessId,onChanged:(value)=>_filter(()=>businessId=value)),const SizedBox(height:14)],
+          TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search_rounded),hintText:'Find business, contact or template'),onChanged:(value){
+            search=value;debounce?.cancel();debounce=Timer(const Duration(milliseconds:350),()=>_filter((){}));
+          }),const SizedBox(height:14),
+          Wrap(spacing:8,runSpacing:8,children:[
+            ...['Today','7 days','30 days','All time'].map((value)=>ChoiceChip(label:Text(value),selected:range==value,
+              onSelected:(_)=>_filter((){range=value;custom=null;}))),
+            ActionChip(avatar:const Icon(Icons.date_range_rounded,size:17),label:Text(range=='Custom'?'${DateFormat('dd MMM').format(custom!.start)} – ${DateFormat('dd MMM').format(custom!.end)}':'Choose dates'),
+              onPressed:()async{
+                final picked=await showDateRangePicker(context:context,firstDate:DateTime(2020),lastDate:today.add(const Duration(days:3650)),initialDateRange:custom);
+                if(picked!=null&&mounted)_filter((){range='Custom';custom=picked;});
+              }),
+          ]),
+        ]))],
+      )),
+      if(loading)const LinearProgressIndicator(),
+      if(error!=null)ErrorState(error!,onRetry:_load),
+      if(data!=null)...[
+        AdminPanel(title:'${summary['total']??0} message records',trailing:Text(range,style:TextStyle(color:accent,fontSize:12,fontWeight:FontWeight.w700)),children:[
+          AdminMetrics({'Sent':summary['sent']??0,'Failed':summary['failed']??0,'Pending confirmation':summary['pending']??0,
+            'Scheduled':summary['scheduled']??0,'Processing':summary['processing']??0,'Other':summary['other']??0},actions:{
+            'Sent':()=>_filter(()=>status='SENT'),'Failed':()=>_filter(()=>status='FAILED'),'Pending confirmation':()=>_filter(()=>status='PENDING'),
+            'Scheduled':()=>_filter(()=>status='SCHEDULED'),'Processing':()=>_filter(()=>status='PROCESSING'),
+          }),const SizedBox(height:12),
+          const Text('Sent includes confirmed sends, delivered and read. Pending requests have not received a send confirmation.',style:TextStyle(color:adminMuted,fontSize:11,height:1.4)),
+        ]),
+        Card(margin:const EdgeInsets.only(bottom:18),child:ExpansionTile(
+          leading:Icon(Icons.calendar_month_outlined,color:accent),title:const Text('Daily breakdown',style:TextStyle(fontWeight:FontWeight.w800)),subtitle:const Text('By day · India Standard Time',style:TextStyle(fontSize:12)),
+          children:[
+            if(daily.isEmpty)const Padding(padding:EdgeInsets.all(18),child:Text('No activity in this date range.')),
+            ...daily.map((day)=>Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:10),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Row(children:[Expanded(child:Text('${day['day']}',style:const TextStyle(fontWeight:FontWeight.w800))),Text('${day['total']} total',style:TextStyle(color:accent,fontWeight:FontWeight.w800))]),
+              const SizedBox(height:7),Text('${day['sent']} sent · ${day['failed']} failed · ${day['pending']??0} pending · ${day['scheduled']} scheduled · ${day['processing']} processing · ${day['other']} other',style:const TextStyle(color:adminMuted,fontSize:12,height:1.5)),
+              const Divider(height:18),
+            ]))),
+            const Padding(padding:EdgeInsets.all(16),child:Text('Includes schedules and Send Now. Up to 90 days with activity; choose a date range for earlier days.',style:TextStyle(color:adminMuted,fontSize:11))),
           ],
-          TextField(
-            decoration: const InputDecoration(
-              prefixIcon: Icon(Icons.search),
-              hintText: 'Search business, contact or template',
-            ),
-            onChanged: (v) {
-              search = v;
-              debounce?.cancel();
-              debounce = Timer(
-                const Duration(milliseconds: 350),
-                () => _filter(() {}),
-              );
-            },
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ...['Today', '7 days', '30 days', 'All time'].map(
-                (v) => ChoiceChip(
-                  label: Text(v),
-                  selected: range == v,
-                  onSelected: (_) => _filter(() {
-                    range = v;
-                    custom = null;
-                  }),
-                ),
-              ),
-              ActionChip(
-                avatar: const Icon(Icons.date_range, size: 17),
-                label: Text(
-                  range == 'Custom'
-                      ? '${DateFormat('dd MMM').format(custom!.start)} – ${DateFormat('dd MMM').format(custom!.end)}'
-                      : 'Choose dates',
-                ),
-                onPressed: () async {
-                  final picked = await showDateRangePicker(
-                    context: context,
-                    firstDate: DateTime(2020),
-                    lastDate: today.add(const Duration(days: 3650)),
-                    initialDateRange: custom,
-                  );
-                  if (picked != null && mounted)
-                    _filter(() {
-                      range = 'Custom';
-                      custom = picked;
-                    });
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          if (loading) const LinearProgressIndicator(),
-          if (error != null) ErrorState(error!, onRetry: _load),
-          if (data != null) ...[
-            AdminMetrics({
-              'Total messages': summary['total'] ?? 0,
-              'Sent': summary['sent'] ?? 0,
-              'Failed': summary['failed'] ?? 0,
-              'Scheduled': summary['scheduled'] ?? 0,
-              'Processing': summary['processing'] ?? 0,
-              'Paused / cancelled / simulated': summary['other'] ?? 0,
-            }),
-            const SizedBox(height: 18),
-            AdminPanel(
-              title: 'Day-wise tracking',
-              trailing: const Text(
-                'IST',
-                style: TextStyle(color: adminMuted, fontSize: 12),
-              ),
-              children: [
-                if (daily.isEmpty)
-                  const Text('No activities in this date range.')
-                else
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: DataTable(
-                      columnSpacing: 18,
-                      horizontalMargin: 0,
-                      columns: const [
-                        DataColumn(label: Text('Day')),
-                        DataColumn(label: Text('Total'), numeric: true),
-                        DataColumn(label: Text('Sent'), numeric: true),
-                        DataColumn(label: Text('Failed'), numeric: true),
-                        DataColumn(label: Text('Scheduled'), numeric: true),
-                        DataColumn(label: Text('Processing'), numeric: true),
-                        DataColumn(label: Text('Other'), numeric: true),
-                      ],
-                      rows: daily
-                          .map(
-                            (d) => DataRow(
-                              cells: [
-                                DataCell(Text('${d['day']}')),
-                                ...[
-                                  'total',
-                                  'sent',
-                                  'failed',
-                                  'scheduled',
-                                  'processing',
-                                  'other',
-                                ].map((k) => DataCell(Text('${d[k]}'))),
-                              ],
-                            ),
-                          )
-                          .toList(),
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Totals include scheduled messages and Send Now. Days use IST. Sent means WhatsApp accepted the request; open a message for delivery receipts. Other includes paused, cancelled and simulated messages. The daily table shows up to 90 days with activity; use date filters to view earlier days.',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: adminMuted,
-                    height: 1.4,
-                  ),
-                ),
-              ],
-            ),
-            AdminStatusTabs(
-              values: const [
-                'ALL',
-                'SENT',
-                'FAILED',
-                'SCHEDULED',
-                'PROCESSING',
-                'PAUSED',
-                'CANCELLED',
-                'SIMULATED',
-              ],
-              selected: status,
-              onChanged: (v) => _filter(() => status = v),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              '$total matching activities',
-              style: const TextStyle(
-                fontWeight: FontWeight.w800,
-                color: adminMuted,
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (rows.isEmpty && !loading)
-              const EmptyState('No messages match these filters.'),
-            ...rows.map(
-              (m) => Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.all(16),
-                  leading: const Icon(Icons.schedule_send_outlined),
-                  title: Text(
-                    '${m['templateName'] ?? 'Message'}',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${m['businessName'] ?? m['ownerName'] ?? 'Business'}',
-                        ),
-                        Text(
-                          '${m['contactName'] ?? ''} · ${m['contactPhone'] ?? ''}',
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          adminDate(m['activityAt']),
-                          style: const TextStyle(
-                            color: adminMuted,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        AdminBadge('${m['status']}'),
-                      ],
-                    ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => AdminMessageDetailScreen(data: m),
-                    ),
-                  ).then((_) => mounted ? _load() : null),
-                ),
-              ),
-            ),
-            if (total > 40)
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    onPressed: !loading && page > 1
-                        ? () {
-                            page--;
-                            _load();
-                          }
-                        : null,
-                    icon: const Icon(Icons.chevron_left),
-                  ),
-                  Text('Page $page of ${(total / 40).ceil()}'),
-                  IconButton(
-                    onPressed: !loading && page * 40 < total
-                        ? () {
-                            page++;
-                            _load();
-                          }
-                        : null,
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
-              ),
-          ],
-        ],
-      ),
-    );
+        )),
+        AdminStatusTabs(values:const ['ALL','SENT','FAILED','PENDING','SCHEDULED','PROCESSING','PAUSED','CANCELLED','SIMULATED'],
+          labels:const {'PENDING':'Pending confirmation'},selected:status,onChanged:(value)=>_filter(()=>status=value)),
+        const SizedBox(height:16),
+        Text('$total matching messages',style:const TextStyle(fontWeight:FontWeight.w800,color:adminMuted)),const SizedBox(height:12),
+        if(rows.isEmpty&&!loading)const EmptyState('No messages match these filters.'),
+        ...rows.map((message)=>Card(margin:const EdgeInsets.only(bottom:12),child:InkWell(borderRadius:BorderRadius.circular(18),
+          onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>AdminMessageDetailScreen(data:message))).then((_)=>mounted?_load():null),
+          child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Container(padding:const EdgeInsets.all(11),decoration:BoxDecoration(color:accent.withOpacity(.09),borderRadius:BorderRadius.circular(13)),child:Icon(Icons.chat_bubble_outline_rounded,color:accent)),
+              const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                Text('${message['contactName']??'Recipient'}',style:const TextStyle(fontWeight:FontWeight.w900,fontSize:16)),
+                const SizedBox(height:4),Text('${message['contactPhone']??''}',style:const TextStyle(color:adminMuted,fontSize:12)),
+              ])),const Icon(Icons.chevron_right_rounded),
+            ]),const SizedBox(height:14),
+            Text('${message['businessName']??message['ownerName']??'Business'}',style:const TextStyle(fontWeight:FontWeight.w700)),
+            const SizedBox(height:5),Text('${message['templateName']??'Message'}',style:const TextStyle(color:adminMuted,fontSize:12)),
+            const Divider(height:24),Row(children:[Expanded(child:Text(adminDate(message['activityAt']),style:const TextStyle(color:adminMuted,fontSize:11))),AdminBadge('${message['status']}')]),
+          ])),
+        ))),
+        if(total>40)Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+          IconButton(onPressed:!loading&&page>1?(){page--;_load();}:null,icon:const Icon(Icons.chevron_left_rounded)),
+          Text('Page $page of ${(total/40).ceil()}',style:const TextStyle(color:adminMuted)),
+          IconButton(onPressed:!loading&&page*40<total?(){page++;_load();}:null,icon:const Icon(Icons.chevron_right_rounded)),
+        ]),
+      ],
+    ]));
   }
 }
 

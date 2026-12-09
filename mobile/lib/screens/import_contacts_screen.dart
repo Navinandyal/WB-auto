@@ -191,7 +191,7 @@ class _ImportContactsScreenState extends ConsumerState<ImportContactsScreen> {
               if (groupName != null) 'createGroupName': groupName!.trim(),
             },
           );
-      ref.invalidate(contactsProvider);
+      ref.invalidate(contactsProvider); ref.invalidate(sendingContactsProvider);
       ref.invalidate(contactGroupsProvider);
       ref.invalidate(dashboardProvider);
       ref.invalidate(billingProvider);

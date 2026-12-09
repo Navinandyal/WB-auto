@@ -26,14 +26,14 @@ before(async()=>{
 after(async()=>db.close());
 test('admin totals count activities once, include Send Now/standalone outbound and exclude inbound',async()=>{
  const r=await messageMonitor({},db);
- assert.equal(r.summary.total,6);assert.equal(r.summary.sent,3);assert.equal(r.summary.failed,1);assert.equal(r.summary.processing,1);assert.equal(r.summary.scheduled,1);assert.equal(r.items.length,6);
- assert.equal(r.items.find((m:any)=>m.automationId===1).status,'SENT');
+ assert.equal(r.summary.total,6);assert.equal(r.summary.sent,2);assert.equal(r.summary.pending,1);assert.equal(r.summary.failed,1);assert.equal(r.summary.processing,1);assert.equal(r.summary.scheduled,1);assert.equal(r.items.length,6);
+ assert.equal(r.items.find((m:any)=>m.automationId===1).status,'PENDING');
  assert.equal(r.items.find((m:any)=>m.automationId===3).status,'PROCESSING');
 });
 test('business filter, search and status totals cover all pages',async()=>{
- const r=await messageMonitor({businessId:1,status:'SENT',limit:1,page:1},db);
- assert.equal(r.summary.total,5);assert.equal(r.total,2);assert.equal(r.items.length,1);
- const second=await messageMonitor({businessId:1,status:'SENT',limit:1,page:2},db);
+ const r=await messageMonitor({businessId:1,status:'ALL',limit:1,page:1},db);
+ assert.equal(r.summary.total,5);assert.equal(r.total,5);assert.equal(r.items.length,1);
+ const second=await messageMonitor({businessId:1,status:'ALL',limit:1,page:2},db);
  assert.notEqual(second.items[0].key,r.items[0].key);assert.equal(second.summary.total,5);
  assert.equal((await messageMonitor({search:'Other Owner'},db)).total,1);
  assert.equal((await messageMonitor({search:'%'},db)).total,0);
@@ -49,6 +49,18 @@ test('daily counters use IST independently of database session timezone and incl
 test('admin details use original template snapshot and actual latest send variables',async()=>{
  const r=await messageMonitor({search:'original_name'},db);assert.equal(r.total,1);
  assert.equal(r.items[0].templateName,'original_name');assert.equal(r.items[0].language,'hi');assert.equal(r.items[0].components[0].text,'Original body');assert.equal(r.items[0].variables['1'],'Asha');assert.equal(r.items[0].whatsappMessageId,'wamid.accepted');
+});
+test('acceptance is filterable separately, and inline preview bytes do not leave PostgreSQL',async()=>{
+ const accepted=await messageMonitor({businessId:1,status:'PENDING'},db);
+ assert.equal(accepted.total,1);assert.equal(accepted.items[0].automationId,1);
+ assert.equal(accepted.summary.sent,1);assert.equal(accepted.summary.pending,1);
+ await db.query("UPDATE automations SET template_snapshot=jsonb_set(template_snapshot,'{components}', $1::jsonb) WHERE id=1",[JSON.stringify([
+   {type:'BODY',text:'Original body'}, {type:'HEADER',format:'IMAGE',example:{header_handle:['fixture-media']},greetsync_media_preview:{dataBase64:'X'.repeat(1_000_000)}}])]);
+ const result=await messageMonitor({search:'original_name'},db);
+ assert.equal(result.items[0].components[0].text,'Original body');
+ assert.equal(result.items[0].components[1].greetsync_media_preview,undefined);
+ assert.equal(result.items[0].components[1].example.header_handle[0],'fixture-media');
+ assert.ok(JSON.stringify(result).length<12000);
 });
 test('input validation rejects invalid dates, inverted ranges, unsafe IDs and pages',()=>{
  for(const q of [{start:'2026-02-30'},{start:'2026-10-08',end:'2026-10-07'},{businessId:'1 OR 1=1'},{businessId:-2},{page:0},{limit:101},{status:'DELIVERED'}]) assert.throws(()=>monitorOptions(q));

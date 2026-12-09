@@ -1,3 +1,4 @@
+import '../core/native_notification_service.dart';
 import '../core/push_notification_service.dart';
 
 import 'package:flutter/material.dart';
@@ -15,6 +16,30 @@ final secureStorageProvider = Provider((_) => const FlutterSecureStorage());
 final apiClientProvider = Provider(
   (ref) => ApiClient(ref.watch(secureStorageProvider)),
 );
+final automationSummaryProvider = FutureProvider.autoDispose<Map<String,dynamic>>((ref) async {
+  final user=ref.watch(authProvider).user;
+  if(user==null) return <String,dynamic>{};
+  return ((await ref.read(apiClientProvider).get('/api/automation-summary')) as Map).cast<String,dynamic>();
+});
+String _automationStatusQuery(String value) => const {
+  'QUEUE':'QUEUED','MESSAGE SENT':'SENT','AWAITING DELIVERY':'PENDING',
+  'FAILED':'FAILED', 'ALL':'ALL',
+}[value] ?? 'OTHER';
+
+final automationBatchesProvider = FutureProvider.autoDispose
+    .family<Map<String, dynamic>, String>((ref, query) async {
+  final user = ref.watch(authProvider).user;
+  if (user == null) return {'items': <dynamic>[], 'nextCursor': null};
+  final data = await ref.read(apiClientProvider).get('/api/automation-batches$query');
+  return (data as Map).cast<String, dynamic>();
+});
+final automationBatchMessagesProvider = FutureProvider.autoDispose
+    .family<Map<String, dynamic>, String>((ref, query) async {
+  final user = ref.watch(authProvider).user;
+  if (user == null) return {'items': <dynamic>[], 'nextCursor': null};
+  final data = await ref.read(apiClientProvider).get('/api/automations/feed$query');
+  return (data as Map).cast<String, dynamic>();
+});
 final editorDraftStoreProvider = Provider((ref) {
   final user = ref.watch(authProvider).user;
   final storage = ref.watch(secureStorageProvider);
@@ -154,9 +179,9 @@ class AuthController extends StateNotifier<AuthState> {
         if (newToken.isEmpty) throw ApiException('Unable to restore session.');
         await storage.write(key: 'access_token', value: newToken);
         await storage.write(key: 'auth_token', value: newToken);
-      } catch (_) {
-        await _clearSession();
-        state = const AuthState(loading: false);
+      } catch (e) {
+        if (e is ApiException && (e.statusCode == 401 || e.statusCode == 403)) await _clearSession();
+        state = AuthState(loading: false, error: e is ApiException ? e.message : 'Unable to restore your session. Try again shortly.');
         return;
       }
     }
@@ -167,9 +192,9 @@ class AuthController extends StateNotifier<AuthState> {
       await storage.write(key: 'logged_in_user_id', value: '${user.id}');
       await storage.write(key: 'business_id', value: '${user.id}');
       state = AuthState(loading: false, user: user);
-    } catch (_) {
-      await _clearSession();
-      state = const AuthState(loading: false);
+    } catch (e) {
+      if (e is ApiException && (e.statusCode == 401 || e.statusCode == 403)) await _clearSession();
+      state = AuthState(loading: false, error: e is ApiException ? e.message : 'Unable to restore your session. Try again shortly.');
     }
   }
 
@@ -384,6 +409,7 @@ class AuthController extends StateNotifier<AuthState> {
   }
 
   Future<void> completeAccountDeletion() async {
+    await _clearNativeReminders();
     await PushNotificationService.unregister(ref.read(apiClientProvider));
     final storage = ref.read(secureStorageProvider);
     for (final key in [
@@ -425,11 +451,15 @@ class AuthController extends StateNotifier<AuthState> {
   void _invalidateTenantScopedData() {
     ref.invalidate(dashboardProvider);
     ref.invalidate(contactsProvider);
+    ref.invalidate(sendingContactsProvider);
+    ref.invalidate(scheduledRemindersProvider);
     ref.invalidate(contactGroupsProvider);
     ref.invalidate(templatesProvider);
     ref.invalidate(templateSuggestionsProvider);
     ref.invalidate(adminTemplateSuggestionsProvider);
-    ref.invalidate(automationsProvider);
+    // automationsProvider already watches authProvider and clears its owner
+    // state when the session changes. Invalidating that dependent from this
+    // auth ref creates a reverse dependency and CircularDependencyError.
     ref.invalidate(birthdaysProvider);
     ref.invalidate(birthdaySettingsProvider);
     ref.invalidate(wishHistoryProvider);
@@ -444,7 +474,16 @@ class AuthController extends StateNotifier<AuthState> {
     ref.invalidate(adminSubscriptionsProvider);
   }
 
+  Future<void> _clearNativeReminders() async {
+    final storage = ref.read(secureStorageProvider);
+    final saved = await storage.read(key: 'greetsync_android_reminder_ids') ?? '';
+    for (final id in saved.split(',').map(int.tryParse).whereType<int>()) { await NativeNotificationService.cancel(id); }
+    await storage.delete(key: 'greetsync_android_reminder_ids');
+    await NativeNotificationService.syncSchedules(const []);
+  }
+
   Future<void> _clearSession() async {
+    await _clearNativeReminders();
     final storage = ref.read(secureStorageProvider);
     for (final key in [
       'access_token',
@@ -477,6 +516,12 @@ final contactsProvider = FutureProvider<List<Contact>>((ref) async {
   contacts.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   return contacts;
 });
+// Audience selection needs identities/consent, not every saved contact photo.
+final sendingContactsProvider = FutureProvider<List<Contact>>((ref) async =>
+  ((await ref.read(apiClientProvider).get('/api/contacts/audience')) as List).whereType<Map>().map((e) => Contact.fromJson(e.cast<String,dynamic>())).toList());
+final scheduledRemindersProvider = FutureProvider<List<Automation>>((ref) async =>
+  ((await ref.read(apiClientProvider).get('/api/automation-reminders')) as List).whereType<Map>().map((e) => Automation.fromJson(e.cast<String,dynamic>())).toList());
+
 final contactGroupsProvider = FutureProvider<List<ContactGroup>>(
   (ref) async =>
       ((await ref.read(apiClientProvider).get('/api/contact-groups')) as List)
@@ -512,13 +557,94 @@ final templatesProvider = FutureProvider<List<MessageTemplate>>(
           .map((e) => MessageTemplate.fromJson(e.cast<String, dynamic>()))
           .toList(),
 );
-final automationsProvider = FutureProvider<List<Automation>>(
-  (ref) async =>
-      ((await ref.read(apiClientProvider).get('/api/automations')) as List)
-          .whereType<Map>()
-          .map((e) => Automation.fromJson(e.cast<String, dynamic>()))
-          .toList(),
-);
+final automationFilterProvider = StateProvider<String>((ref) => 'ALL');
+final scheduledPageVisibleProvider = StateProvider<bool>((ref) => false);
+
+class AutomationsController extends AsyncNotifier<List<Automation>> {
+  final Map<int, Automation> _confirmed = {};
+  int? _nextCursor;
+  int? _owner;
+  int _generation = 0;
+  bool _moreRunning = false;
+  bool get hasMore => _nextCursor != null;
+
+  Future<void> loadMore() async {
+    if (_moreRunning || _nextCursor == null) return;
+    _moreRunning = true;
+    final generation = _generation;
+    try {
+      final page = (await ref.read(apiClientProvider).get('/api/automations/feed',query:{'limit':50,'before':_nextCursor,'status':_automationStatusQuery(ref.read(automationFilterProvider))})) as Map;
+      if (generation != _generation) return;
+      final rows = (page['items'] as List).whereType<Map>().map((e)=>Automation.fromJson(e.cast<String,dynamic>())).toList();
+      final existing = state.valueOrNull ?? const <Automation>[];
+      final ids = existing.map((e)=>e.id).toSet();
+      _nextCursor = page['nextCursor'] == null ? null : int.tryParse('${page['nextCursor']}');
+      state = AsyncData([...existing,...rows.where((e)=>!ids.contains(e.id))]);
+    } finally { _moreRunning = false; }
+  }
+
+  @override
+  Future<List<Automation>> build() async {
+    final owner = ref.watch(authProvider).user?.id;
+    final status = _automationStatusQuery(ref.watch(automationFilterProvider));
+    _nextCursor = null;
+    if (_owner != owner) { _owner = owner; _generation++; _confirmed.clear(); _nextCursor = null; }
+    if (owner == null) return const <Automation>[];
+    _generation++;
+    final generation = _generation;
+    try {
+      final page = (await ref.read(apiClientProvider).get('/api/automations/feed',query:{'limit':50,'status':status})) as Map;
+      if (generation != _generation) return const <Automation>[];
+      _nextCursor = page['nextCursor'] == null ? null : int.tryParse('${page['nextCursor']}');
+      final rows = (page['items'] as List).whereType<Map>().map((e) => Automation.fromJson(e.cast<String, dynamic>())).toList();
+      final ids = rows.map((e) => e.id).toSet();
+      for (final id in ids) { _confirmed.remove(id); }
+      return rows;
+    } catch (_) {
+      if (_confirmed.isNotEmpty) return _confirmed.values.toList();
+      rethrow;
+    }
+  }
+
+  void mergeConfirmed(List<dynamic> rows) {
+    ref.invalidate(automationSummaryProvider);
+    ref.read(automationFilterProvider.notifier).state = 'ALL';
+    final parsed = rows.whereType<Map>().map((e) => Automation.fromJson(e.cast<String, dynamic>())).where((e) => e.id > 0).toList();
+    for (final row in parsed) { _confirmed[row.id] = row; }
+    while (_confirmed.length > 100) {
+      final oldest = _confirmed.keys.reduce((a,b) => a < b ? a : b);
+      _confirmed.remove(oldest);
+    }
+    final ids = parsed.map((e) => e.id).toSet();
+    _nextCursor = null;
+    state = AsyncData([...parsed, ...?state.valueOrNull?.where((e) => !ids.contains(e.id))].take(50).toList());
+    // Re-read the first page to keep its cursor consistent with newly added rows.
+    ref.invalidateSelf();
+  }
+
+  Future<void> refreshStatuses() async {
+    final generation = _generation;
+    final current = state.valueOrNull;
+    if (current == null || current.isEmpty) return;
+    final now = DateTime.now();
+    final ids = current.where((e) => ['SCHEDULED','PROCESSING','ACCEPTED','SENT','DELIVERED'].contains(e.status) &&
+      e.scheduledAt.isBefore(now.add(const Duration(minutes: 1))) &&
+      (e.executedAt == null || now.difference(e.executedAt!).inHours < 24)).map((e) => e.id).toList();
+    final updates = <int, Map<String, dynamic>>{};
+    for (var offset = 0; offset < ids.length; offset += 500) {
+      final end = offset + 500 < ids.length ? offset + 500 : ids.length;
+      final data = await ref.read(apiClientProvider).get('/api/automation-statuses', query: {'ids': ids.sublist(offset,end).join(',')});
+      if (generation != _generation) return;
+      for (final row in (data as List).whereType<Map>()) { updates[int.parse('${row['id']}')] = row.cast<String,dynamic>(); }
+    }
+    if (updates.isEmpty) return;
+    // Keep rows added while the status request was in flight.
+    final refreshed = (state.valueOrNull ?? current).map((e) => updates.containsKey(e.id) ? e.withDelivery(updates[e.id]!) : e).toList();
+    for (final row in refreshed) { if (_confirmed.containsKey(row.id)) _confirmed[row.id] = row; }
+    state = AsyncData(refreshed);
+  }
+}
+final automationsProvider = AsyncNotifierProvider<AutomationsController,List<Automation>>(AutomationsController.new);
 final birthdaysProvider = FutureProvider<List<BirthdayItem>>(
   (ref) async =>
       ((await ref.read(apiClientProvider).get('/api/wishflow/summary')) as List)

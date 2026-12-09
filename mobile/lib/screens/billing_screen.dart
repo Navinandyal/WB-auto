@@ -1,3 +1,4 @@
+import 'payment_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -59,6 +60,11 @@ class _BillingBody extends ConsumerWidget {
           const SizedBox(height:16),
           if(active) _activeCard(context,base,limit,used,reserved,remaining,progress,access) else _lockedCard(context),
           const SizedBox(height:20),
+          Card(child:ListTile(leading:Icon(Icons.payments_outlined,color:Theme.of(context).colorScheme.primary),
+            title:const Text('Payments & AutoPay',style:TextStyle(fontWeight:FontWeight.w900)),
+            subtitle:const Text('Payment history, renewal status and cancellation'),trailing:const Icon(Icons.chevron_right_rounded),
+            onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>const PaymentScreen())).then((_){ref.invalidate(billingProvider);ref.invalidate(accountStatusProvider);}))),
+          const SizedBox(height:16),
           const SectionTitle('Available Packages'),
           const SizedBox(height:10),
           if(packages.isEmpty) const Card(child:Padding(padding:EdgeInsets.all(20),child:Text('No packages are available yet. Ask the administrator to create a package.')))
@@ -87,15 +93,15 @@ class _BillingBody extends ConsumerWidget {
     final unlimited=limit<=0;
     return Container(
       padding:const EdgeInsets.all(18),
-      decoration:BoxDecoration(gradient:LinearGradient(colors:[Theme.of(context).colorScheme.primary,const Color(0xFF183A66)]),borderRadius:BorderRadius.circular(24)),
+      decoration:BoxDecoration(color:Theme.of(context).colorScheme.surface,borderRadius:BorderRadius.circular(16),border:Border.all(color:BusinessColors.line)),
       child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Row(children:[const Icon(Icons.workspace_premium_rounded,color:Colors.white),const SizedBox(width:10),Expanded(child:Text('${base['name']??'Active Package'}',style:const TextStyle(color:Colors.white,fontSize:20,fontWeight:FontWeight.w900))),const _StatusChip('ACTIVE')]),
-        const SizedBox(height:6),Text('Valid ${_date(access['startsAt'])} – ${_date(access['endsAt'])}',style:const TextStyle(color:Colors.white70)),
+        Row(children:[const Icon(Icons.workspace_premium_rounded,color:BusinessColors.ink),const SizedBox(width:10),Expanded(child:Text('${base['name']??'Active Package'}',style:const TextStyle(color:BusinessColors.ink,fontSize:20,fontWeight:FontWeight.w900))),const _StatusChip('ACTIVE')]),
+        const SizedBox(height:6),Text('Valid ${_date(access['startsAt'])} – ${_date(access['endsAt'])}',style:const TextStyle(color:BusinessColors.muted)),
         const SizedBox(height:18),
         Row(children:[Expanded(child:_whiteMetric('$used','Sent')),Expanded(child:_whiteMetric('$reserved','Scheduled')),Expanded(child:_whiteMetric(unlimited?'∞':'$remaining','Available'))]),
         const SizedBox(height:14),
-        if(!unlimited)...[ClipRRect(borderRadius:BorderRadius.circular(10),child:LinearProgressIndicator(value:progress.clamp(0.0,1.0).toDouble(),minHeight:9,backgroundColor:Colors.white24)),const SizedBox(height:7),Text('${used+reserved} of $limit message slots used/reserved',style:const TextStyle(color:Colors.white70,fontSize:12))]
-        else const Text('Unlimited message quota',style:TextStyle(color:Colors.white,fontWeight:FontWeight.w800)),
+        if(!unlimited)...[ClipRRect(borderRadius:BorderRadius.circular(10),child:LinearProgressIndicator(value:progress.clamp(0.0,1.0).toDouble(),minHeight:9,backgroundColor:BusinessColors.line)),const SizedBox(height:7),Text('${used+reserved} of $limit message slots used/reserved',style:const TextStyle(color:BusinessColors.muted,fontSize:12))]
+        else const Text('Unlimited message quota',style:TextStyle(color:BusinessColors.ink,fontWeight:FontWeight.w800)),
         const SizedBox(height:12),
         Wrap(spacing:7,runSpacing:7,children:[
           _darkPill(_i(access['contactLimit'])<=0?'Unlimited contacts':'${_i(access['contactsUsed'])} / ${_i(access['contactLimit'])} contacts'),
@@ -106,14 +112,14 @@ class _BillingBody extends ConsumerWidget {
     );
   }
 
-  Widget _whiteMetric(String value,String label)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(value,style:const TextStyle(color:Colors.white,fontSize:21,fontWeight:FontWeight.w900)),Text(label,style:const TextStyle(color:Colors.white70,fontSize:11))]);
+  Widget _whiteMetric(String value,String label)=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(value,style:const TextStyle(color:BusinessColors.ink,fontSize:21,fontWeight:FontWeight.w900)),Text(label,style:const TextStyle(color:BusinessColors.muted,fontSize:11))]);
 
-  Widget _darkPill(String text)=>Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),decoration:BoxDecoration(color:Colors.white.withOpacity(.12),borderRadius:BorderRadius.circular(20),border:Border.all(color:Colors.white24)),child:Text(text,style:const TextStyle(color:Colors.white,fontSize:10,fontWeight:FontWeight.w800)));
+  Widget _darkPill(String text)=>Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:5),decoration:BoxDecoration(color:BusinessColors.line.withOpacity(.25),borderRadius:BorderRadius.circular(20),border:Border.all(color:BusinessColors.line)),child:Text(text,style:const TextStyle(color:BusinessColors.ink,fontSize:10,fontWeight:FontWeight.w800)));
 
   Widget _lockedCard(BuildContext context)=>Container(
     padding:const EdgeInsets.all(18),
     decoration:BoxDecoration(color:const Color(0xFFFFF7E8),borderRadius:BorderRadius.circular(22),border:Border.all(color:const Color(0xFFFFD898))),
-    child:const Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Icon(Icons.lock_rounded,color:Color(0xFFE68A00),size:30),SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Automation features are locked',style:TextStyle(fontSize:17,fontWeight:FontWeight.w900)),SizedBox(height:4),Text('Choose a base package below. Paid packages require administrator activation before messaging and automation are unlocked.',style:TextStyle(color:BusinessColors.muted,height:1.35))]))]),
+    child:const Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Icon(Icons.lock_rounded,color:Color(0xFFE68A00),size:30),SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('Automation features are locked',style:TextStyle(fontSize:17,fontWeight:FontWeight.w900)),SizedBox(height:4),Text('Choose a base package below. Paid packages activate automatically after secure payment verification.',style:TextStyle(color:BusinessColors.muted,height:1.35))]))]),
   );
 
   Widget _packageCard(BuildContext context,WidgetRef ref,Map<String,dynamic> p,bool pending,bool hasActiveBase) {
@@ -128,9 +134,13 @@ class _BillingBody extends ConsumerWidget {
       const SizedBox(height:12),Wrap(spacing:7,runSpacing:7,children:[_pill(messageLimit<=0?'Unlimited messages':'$messageLimit messages'),if(!addon)_pill(contacts<=0?'Unlimited contacts':'$contacts contacts'),if(!addon)_pill(automations<=0?'Unlimited automations':'$automations active automations'),_pill('${p['durationMonths']} month${_i(p['durationMonths'])==1?'':'s'}')]),
       if(benefits.isNotEmpty)...[const SizedBox(height:12),...benefits.take(6).map((b)=>Padding(padding:const EdgeInsets.only(bottom:5),child:Row(children:[const Icon(Icons.check_circle_rounded,size:17,color:BusinessColors.green),const SizedBox(width:7),Expanded(child:Text(b))])))],
       const SizedBox(height:14),SizedBox(width:double.infinity,child:FilledButton.icon(
-        onPressed: pending || (addon&&!hasActiveBase)?null:()=>_request(context,ref,_i(p['id'])),
+        onPressed: (pending&&_i(p['pricePaise'])<=0)||(addon&&!hasActiveBase)?null:()async{
+          if(_i(p['pricePaise'])>0){await Navigator.push(context,MaterialPageRoute(builder:(_)=>PaymentScreen(package:p)));
+            ref.invalidate(billingProvider);ref.invalidate(accountStatusProvider);ref.invalidate(dashboardProvider);
+          }else{await _request(context,ref,_i(p['id']));}
+        },
         icon:Icon(pending?Icons.hourglass_top_rounded:addon?Icons.add_rounded:Icons.shopping_bag_outlined),
-        label:Text(pending?'Approval Pending':addon&&!hasActiveBase?'Base package required':_i(p['pricePaise'])<=0?'Activate Package':'Request Package'),
+        label:Text(addon&&!hasActiveBase?'Base package required':_i(p['pricePaise'])<=0?(pending?'Request pending':'Activate Package'):addon?'Pay securely':'Pay / Enable AutoPay'),
       )),
     ])));
   }

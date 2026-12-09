@@ -7,7 +7,8 @@ import '../widgets/common.dart';
 import 'admin_platform_lists.dart';
 
 class AdminBusinessesScreen extends ConsumerStatefulWidget {
-  const AdminBusinessesScreen({super.key});
+  const AdminBusinessesScreen({super.key,this.initialFilter='ALL'});
+  final String initialFilter;
   @override
   ConsumerState<AdminBusinessesScreen> createState() =>
       _AdminBusinessesScreenState();
@@ -16,6 +17,8 @@ class AdminBusinessesScreen extends ConsumerStatefulWidget {
 class _AdminBusinessesScreenState extends ConsumerState<AdminBusinessesScreen> {
   String search = '', filter = 'ALL';
   int page = 0;
+  @override
+  void initState(){super.initState();filter=widget.initialFilter;}
   @override
   Widget build(BuildContext context) => RefreshIndicator(
     onRefresh: () async => ref.refresh(businessUsersProvider.future),
@@ -70,7 +73,8 @@ class _AdminBusinessesScreenState extends ConsumerState<AdminBusinessesScreen> {
                 AdminMetrics({
                   'Registered': all.length,
                   'Awaiting approval': all.where((u) => u.isPending).length,
-                }),
+                },actions:{'Registered':()=>setState((){filter='ALL';page=0;}),
+                  'Awaiting approval':()=>setState((){filter='PENDING_APPROVAL';page=0;})}),
                 const SizedBox(height: 20),
                 TextField(
                   decoration: const InputDecoration(
@@ -235,6 +239,24 @@ class AdminBusinessDetailScreen extends ConsumerStatefulWidget {
 class _AdminBusinessDetailScreenState
     extends ConsumerState<AdminBusinessDetailScreen>
     with SingleTickerProviderStateMixin {
+  Future<void> _issueRecovery() async {
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Verify business owner'),
+      content:Text('Have you verified the identity of ${widget.user.name}? This creates a temporary password valid once for 20 minutes. A new issue invalidates the previous one.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Identity verified'))]));
+    if(confirmed!=true||!mounted)return;
+    setState(()=>busy=true);
+    try {
+      final result=(await ref.read(apiClientProvider).post('/api/admin/businesses/${widget.user.id}/recovery',data:{'identityVerified':true})) as Map;
+      if(!mounted)return;
+      await showDialog<void>(context:context,builder:(ctx)=>AlertDialog(title:const Text('One-time temporary password'),
+        content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          SelectableText('${result['temporaryPassword']}',style:const TextStyle(fontSize:22,fontWeight:FontWeight.bold)),const SizedBox(height:16),
+          const Text('Share privately with the verified owner. Expires in 20 minutes. Use Forgot Password to set a new password. This value cannot be displayed again; generating another invalidates it.')]),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Done'))]));
+    }catch(e){if(mounted)showAppMessage(context,'Could not issue recovery password. Please try again.',error:true);}
+    finally{if(mounted)setState(()=>busy=false);}
+  }
   late final tabs = TabController(length: 6, vsync: this);
   Map<String, dynamic>? detail, resources;
   String? error;
@@ -335,10 +357,18 @@ class _AdminBusinessDetailScreenState
     appBar: AppBar(
       title: const Text('Business details'),
       actions: [
-        IconButton(
-          onPressed: loading ? null : _load,
-          icon: const Icon(Icons.refresh),
-        ),
+        PopupMenuButton<String>(tooltip:'Business actions',enabled:!busy&&!loading&&error==null,
+          onSelected:(action){if(action=='recovery'){_issueRecovery();}else if(action=='refresh'){_load();}else{_action(action);}},
+          itemBuilder:(context){
+            final status='${(resources?['business'] as Map?)?['status'] ?? widget.user.approvalStatus}';
+            return [
+              const PopupMenuItem(value:'refresh',child:ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.refresh_rounded),title:Text('Refresh details'))),
+              if(['ACTIVE','APPROVED'].contains(status))const PopupMenuItem(value:'suspend',child:ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.pause_circle_outline_rounded),title:Text('Suspend business'))),
+              if(status=='SUSPENDED')const PopupMenuItem(value:'reactivate',child:ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.play_circle_outline_rounded),title:Text('Reactivate business'))),
+              if(['ACTIVE','APPROVED'].contains(status))const PopupMenuItem(value:'recovery',child:ListTile(contentPadding:EdgeInsets.zero,leading:Icon(Icons.lock_reset_rounded),title:Text('Forgot password / recovery'))),
+            ];
+          },icon:const Icon(Icons.more_vert_rounded)),
+
       ],
     ),
     body: loading
@@ -362,9 +392,11 @@ class _AdminBusinessDetailScreenState
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 AdminPanel(
-                  title: name.isEmpty ? widget.user.name : name,
+                  title: 'Business profile',
                   trailing: AdminBadge(status),
                   children: [
+                    Text(name.isEmpty?widget.user.name:name,style:TextStyle(fontSize:24,fontWeight:FontWeight.w900,color:adminAccentInk(context))),
+                    const SizedBox(height:18),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -411,7 +443,8 @@ class _AdminBusinessDetailScreenState
                   'Templates': counts['templates'] ?? 0,
                   'Schedules': counts['automations'] ?? 0,
                   'Messages': counts['messages'] ?? 0,
-                }),
+                },actions:{'Contacts':()=>tabs.animateTo(2),'Templates':()=>tabs.animateTo(3),
+                  'Schedules':()=>tabs.animateTo(4),'Messages':()=>tabs.animateTo(4)}),
                 const SizedBox(height: 16),
                 Wrap(
                   spacing: 10,
@@ -424,16 +457,7 @@ class _AdminBusinessDetailScreenState
                           child: Text(adminLabel(a)),
                         ),
                       ),
-                    if (['ACTIVE', 'APPROVED'].contains(status))
-                      OutlinedButton(
-                        onPressed: busy ? null : () => _action('suspend'),
-                        child: const Text('Suspend business'),
-                      ),
-                    if (status == 'SUSPENDED')
-                      FilledButton(
-                        onPressed: busy ? null : () => _action('reactivate'),
-                        child: const Text('Reactivate business'),
-                      ),
+
                   ],
                 ),
               ],

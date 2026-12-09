@@ -6,75 +6,19 @@ import '../providers/providers.dart';
 import '../widgets/admin_ui.dart';
 import '../widgets/common.dart';
 import 'appearance_screen.dart';
-import 'profile_screen.dart';
 import 'security_settings_screen.dart';
 
 class AdminSettingsScreen extends ConsumerWidget {
-  const AdminSettingsScreen({super.key});
+  const AdminSettingsScreen({super.key,this.embedded=false});
+  final bool embedded;
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final u = ref.watch(authProvider).user;
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        const AdminHeader(
-          'Profile & settings',
-          'Manage your admin account, security and appearance.',
+    final accent=Theme.of(context).colorScheme.primary;
+    final items=<Widget>[
+        if(!embedded) const AdminHeader(
+          'Preferences',
+          'Choose how GreetSync looks and protect your account.',
           icon: Icons.settings_outlined,
-        ),
-        AdminPanel(
-          title: 'Administrator',
-          children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 32,
-                  backgroundColor: Theme.of(
-                    context,
-                  ).colorScheme.primaryContainer,
-                  child: Text(
-                    (u?.name.isNotEmpty == true ? u!.name[0] : 'A')
-                        .toUpperCase(),
-                    style: const TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        u?.name ?? 'Administrator',
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        u?.mobile ?? '',
-                        style: const TextStyle(color: adminMuted),
-                      ),
-                      const SizedBox(height: 8),
-                      const AdminBadge('SUPER ADMIN'),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const ProfileScreen()),
-              ),
-              icon: const Icon(Icons.edit_outlined),
-              label: const Text('Edit profile'),
-            ),
-          ],
         ),
         AdminPanel(
           title: 'Account preferences',
@@ -121,12 +65,17 @@ class AdminSettingsScreen extends ConsumerWidget {
           ],
         ),
         OutlinedButton.icon(
-          onPressed: () => ref.read(authProvider.notifier).signOut(),
+          style:OutlinedButton.styleFrom(foregroundColor:accent,side:BorderSide(color:accent)),
+          onPressed: () async {
+            if(await adminConfirm(context,'Log out?','End this administrator session?') && context.mounted){
+              await ref.read(authProvider.notifier).signOut();
+            }
+          },
           icon: const Icon(Icons.logout),
           label: const Text('Log out'),
         ),
-      ],
-    );
+      ];
+    return embedded?Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:items):ListView(padding:const EdgeInsets.all(20),children:items);
   }
 
   Widget _tile(
@@ -136,7 +85,9 @@ class AdminSettingsScreen extends ConsumerWidget {
     VoidCallback onTap,
   ) => ListTile(
     contentPadding: EdgeInsets.zero,
-    leading: Icon(icon),
+    leading: Builder(builder:(context)=>Container(padding:const EdgeInsets.all(10),
+      decoration:BoxDecoration(color:Theme.of(context).colorScheme.primary.withOpacity(.10),borderRadius:BorderRadius.circular(12)),
+      child:Icon(icon,color:Theme.of(context).colorScheme.primary))),
     title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
     subtitle: Text(subtitle),
     trailing: const Icon(Icons.chevron_right),
