@@ -133,6 +133,8 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status TEXT NOT NULL DEFAULT 'PENDING';
+        ALTER TABLE users ALTER COLUMN approval_status SET DEFAULT 'ACTIVE';
+        UPDATE users SET approval_status='ACTIVE' WHERE role <> 'admin' AND is_active=TRUE AND approval_status IN ('PENDING','PENDING_APPROVAL');
         ALTER TABLE users ADD COLUMN IF NOT EXISTS business_name TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS business_address TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS business_logo_data TEXT;
@@ -423,6 +425,7 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
         CREATE INDEX IF NOT EXISTS user_subscriptions_user_status_idx ON user_subscriptions(user_id, status);
         CREATE INDEX IF NOT EXISTS user_subscriptions_end_idx ON user_subscriptions(ends_at);
         ALTER TABLE user_subscriptions ADD COLUMN IF NOT EXISTS package_snapshot JSONB;
+        UPDATE user_subscriptions SET status='CANCELLED', notes='Legacy approval request closed. Purchase through verified payment checkout.', updated_at=NOW() WHERE status='PENDING';
         CREATE TABLE IF NOT EXISTS billing_gateway_settings (
           id INTEGER PRIMARY KEY CHECK(id=1), key_id TEXT NOT NULL,
           key_secret_encrypted TEXT NOT NULL, webhook_secret_encrypted TEXT NOT NULL,

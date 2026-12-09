@@ -1,5 +1,5 @@
 // Bump this version whenever schema or table-access protection changes.
-export const preparedSchemaVersion='greetsync-payments-ui-20261201-v2';
+export const preparedSchemaVersion='greetsync-self-service-20261209-v1';
 export async function hasPreparedSchema(client:{query:(...args:any[])=>Promise<any>},env=process.env):Promise<boolean>{
  if(env.NODE_ENV!=='production'||env.DATABASE_PROVIDER!=='supabase'||!env.DEPLOY_COMMIT||env.DEPLOY_COMMIT==='pending'||!env.DATABASE_TARGET_FINGERPRINT)return false;
  try{

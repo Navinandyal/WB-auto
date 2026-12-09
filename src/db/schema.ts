@@ -11,7 +11,7 @@ export const users = pgTable('users', {
   name: text('name'),
   role: text('role').default('business_user').notNull(),
   isActive: boolean('is_active').default(true).notNull(),
-  approvalStatus: text('approval_status').default('PENDING').notNull(), // PENDING, APPROVED, REJECTED
+  approvalStatus: text('approval_status').default('ACTIVE').notNull(), // ACTIVE, SUSPENDED, REJECTED
   businessName: text('business_name'),
   businessAddress: text('business_address'),
   businessLogoData: text('business_logo_data'),

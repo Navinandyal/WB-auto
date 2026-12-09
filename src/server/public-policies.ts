@@ -54,7 +54,7 @@ const policies = {
     "sections": [
       {
         "title": "1. Business account and approval",
-        "text": "A new business account may be used only after administrator approval. You must provide accurate registration information, protect your password and keep access to your account under your control."
+        "text": "New business accounts can sign in immediately. Business features unlock after successful subscription payment verification. You must provide accurate registration information, protect your password and keep access to your account under your control."
       },
       {
         "title": "2. WhatsApp Business connection",

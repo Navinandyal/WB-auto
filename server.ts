@@ -223,6 +223,11 @@ const requireActiveBusinessPackage = async (req: AuthRequest, res: any, next: an
   }
 };
 
+// Billing, profile, legal and recovery remain accessible while business tools are locked.
+for (const path of ['/api/whatsapp','/api/contacts','/api/contact-groups','/api/automations']) {
+  app.use(path,requireAuth,requireActiveBusinessPackage);
+}
+
 function addMonthsUtc(date: Date, months: number): Date {
   const d = new Date(date);
   const day = d.getUTCDate();
@@ -364,7 +369,7 @@ async function initializeApplicationServices() {
    1. AUTHENTICATION, REGISTRATION & APPROVAL
    ========================================================================= */
 
-// Public registration for business users. The account cannot log in until an admin approves it.
+// Registration creates an active login. Business features require a verified paid subscription.
 app.post('/api/auth/register', async (req, res) => {
   try {
     if (!isDatabaseConnected) return res.status(503).json({ error: 'Database is not connected.' });
@@ -402,7 +407,8 @@ app.post('/api/auth/register', async (req, res) => {
     if (existing.length) return res.status(409).json({ error: 'An account with this mobile number already exists.' });
 
     const digits = phone.replace(/\D/g, '');
-    const [created] = await db.insert(users).values({
+    const session = await db.transaction(async (tx) => {
+    const [created] = await tx.insert(users).values({
       uid: `business_${digits}_${Date.now()}`,
       email: email || `${digits}@business.local`,
       phone,
@@ -412,39 +418,35 @@ app.post('/api/auth/register', async (req, res) => {
       businessAddress: businessAddress || null,
       role: 'BUSINESS_OWNER',
       isActive: true,
-      approvalStatus: 'PENDING_APPROVAL',
+      approvalStatus: 'ACTIVE',
       termsAcceptedAt: new Date(),
       privacyAcceptedAt: new Date(),
       legalVersion: '2026-10-02',
-    }).returning({
-      id: users.id,
-      phone: users.phone,
-      name: users.name,
-      businessName: users.businessName,
-      approvalStatus: users.approvalStatus,
-      createdAt: users.createdAt,
-    });
+    }).returning();
 
-    await db.insert(auditLogs).values({
+    await tx.insert(auditLogs).values({
       action: 'BUSINESS_USER_REGISTERED',
       actor: phone,
       details: { userId: created.id, businessName },
     });
-    await createNotification({
+
+
+    const user = publicUserPayload(created);
+    const accessToken = createAccessToken(user);
+    const refreshToken = createRefreshToken();
+    await tx.insert(refreshSessions).values({userId:created.id,tokenHash:hashRefreshToken(refreshToken),expiresAt:new Date(Date.now()+30*24*60*60*1000)});
+    return {created,user,accessToken,refreshToken};
+    });
+    const {created,user,accessToken,refreshToken}=session;
+    void createNotification({
       targetRole: 'ADMIN',
       type: 'BUSINESS',
-      title: 'New business awaiting approval',
-      message: `${businessName} (${name}) submitted a new GreetSync account request.`,
+      title: 'New business registered',
+      message: `${businessName} (${name}) created a GreetSync account.`,
       entityType: 'BUSINESS',
       entityId: created.id,
-    });
-
-    res.status(201).json({
-      success: true,
-      status: 'PENDING_APPROVAL',
-      message: 'Registration submitted successfully. Please wait for administrator approval.',
-      user: created,
-    });
+    }).catch(() => console.error('Registration notification could not be created.'));
+    res.status(201).json({success:true,status:'ACTIVE',message:'Account created. Choose a subscription to unlock business features.',user,accessToken,token:accessToken,refreshToken,expiresIn:900,rememberMe:true});
   } catch (err: any) {
     console.error('Registration error:', err);
     res.status(500).json({ error: 'Failed to register account.' });
@@ -680,50 +682,9 @@ app.get('/api/billing/summary', requireAuth, async (req: AuthRequest, res) => {
 
 const paymentBilling=registerPaymentRoutes(app,pool,requireAuth,requireAdmin);
 
-app.post('/api/billing/purchase', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    if (req.user?.role === 'admin') return res.status(403).json({ error: 'Use a business account to request a package.' });
-    const packageId = Number(req.body?.packageId);
-    const [pkg] = await db.select().from(subscriptionPackages).where(and(eq(subscriptionPackages.id, packageId), eq(subscriptionPackages.isActive, true))).limit(1);
-    if (!pkg) return res.status(404).json({ error: 'Package is not available.' });
-    if(pkg.pricePaise>0)return res.status(402).json({error:'Use secure checkout to pay. Paid packages activate automatically after verification.',code:'PAYMENT_REQUIRED'});
-    const [existingPending] = await db.select().from(userSubscriptions).where(and(
-      eq(userSubscriptions.userId, req.user!.id), eq(userSubscriptions.packageId, packageId), eq(userSubscriptions.status, 'PENDING')
-    )).limit(1);
-    if (existingPending) return res.status(409).json({ error: 'This package request is already pending admin approval.' });
-
-    const now = new Date();
-    if(pkg.packageType==='BASE'&&(await pool.query("SELECT 1 FROM billing_checkouts WHERE owner_user_id=$1 AND kind='AUTOPAY' AND status NOT IN ('CANCELLED','COMPLETED','EXPIRED') LIMIT 1",[req.user!.id])).rows.length)return res.status(409).json({error:'Turn off your existing AutoPay agreement before changing base packages.'});
-    const currentAccess = await getPackageAccessSummary(req.user!.id);
-    if (pkg.packageType === 'MESSAGE_ADDON' && !currentAccess.active) {
-      return res.status(409).json({ error: 'Activate a base package before purchasing a message add-on.' });
-    }
-    let status = pkg.pricePaise <= 0 ? 'ACTIVE' : 'PENDING';
-    let startsAt: Date | null = null;
-    let endsAt: Date | null = null;
-    if (status === 'ACTIVE') {
-      startsAt = now;
-      if (pkg.packageType === 'MESSAGE_ADDON' && currentAccess.active && currentAccess.endsAt) {
-        const requestedEnd = addMonthsUtc(now, pkg.durationMonths);
-        endsAt = requestedEnd < currentAccess.endsAt ? requestedEnd : currentAccess.endsAt;
-      } else {
-        endsAt = addMonthsUtc(now, pkg.durationMonths);
-      }
-      if (pkg.packageType === 'BASE') {
-        await db.update(userSubscriptions).set({ status: 'CANCELLED', updatedAt: now }).where(and(
-          eq(userSubscriptions.userId, req.user!.id), eq(userSubscriptions.status, 'ACTIVE')
-        ));
-      }
-    }
-    const [row] = await db.insert(userSubscriptions).values({
-      userId: req.user!.id, packageId: pkg.id, status, startsAt, endsAt,
-      pricePaiseSnapshot: pkg.pricePaise, messageLimitSnapshot: pkg.messageLimit,
-      notes: status === 'ACTIVE' ? 'Auto-activated free package.' : 'Awaiting admin payment/activation confirmation.',
-    }).returning();
-    await createNotification({userId:req.user!.id,targetRole:'BUSINESS',type:'BILLING',title:status === 'ACTIVE' ? 'Package active' : 'Billing pending',message:status === 'ACTIVE' ? `${pkg.name} is active.` : `${pkg.name} is waiting for payment or administrator confirmation.`,entityType:'SUBSCRIPTION',entityId:row.id});
-    await createNotification({ targetRole: 'ADMIN', type: 'BILLING', title: 'Package request', message: `${req.user!.name} requested ${pkg.name}.`, entityType: 'SUBSCRIPTION', entityId: row.id });
-    res.status(201).json({ success: true, subscription: row, status, message: status === 'ACTIVE' ? 'Package activated.' : 'Package request submitted for admin approval.' });
-  } catch (err: any) { sendRuleError(res, err, 'Unable to request package.'); }
+// Legacy clients cannot grant subscriptions, including zero-price plans.
+app.post('/api/billing/purchase', requireAuth, (_req, res) => {
+  res.status(402).json({code:'PAYMENT_REQUIRED',error:'Purchase a subscription through secure checkout. Access unlocks automatically after payment verification.'});
 });
 
 app.get('/api/profile/monthly-analysis', requireAuth, async (req: AuthRequest, res) => {
@@ -839,6 +800,7 @@ app.post('/api/admin/packages', requireAuth, requireAdmin, async (req: AuthReque
     const benefits=Array.isArray(req.body?.benefits)?req.body.benefits.map((v:any)=>String(v).trim()).filter(Boolean):[];
     const messageLimit=Math.max(0,Number(req.body?.messageLimit||0)), contactLimit=Math.max(0,Number(req.body?.contactLimit||0)), automationLimit=Math.max(0,Number(req.body?.automationLimit||0));
     const pricePaise=Math.max(0,Number(req.body?.pricePaise||0)), durationMonths=Math.max(1,Math.min(60,Number(req.body?.durationMonths||1)));
+    if(!Number.isSafeInteger(pricePaise)||pricePaise<=0) return res.status(400).json({error:'Paid packages require a price greater than zero.'});
     if(name.length<2) return res.status(400).json({error:'Package name is required.'});
     if(!['BASE','MESSAGE_ADDON'].includes(packageType)) return res.status(400).json({error:'Package type must be BASE or MESSAGE_ADDON.'});
     if(packageType==='MESSAGE_ADDON' && messageLimit<=0) return res.status(400).json({error:'A message add-on must add at least one message.'});
@@ -862,6 +824,7 @@ app.put('/api/admin/packages/:id', requireAuth, requireAdmin, async (req: AuthRe
     if(req.body?.durationMonths!==undefined) values.durationMonths=Math.max(1,Math.min(60,Number(req.body.durationMonths||1)));
     if(req.body?.isActive!==undefined) values.isActive=Boolean(req.body.isActive);
     if(values.name!==undefined && values.name.length<2) return res.status(400).json({error:'Package name is required.'});
+    if(values.pricePaise!==undefined && (!Number.isSafeInteger(values.pricePaise)||values.pricePaise<=0))return res.status(400).json({error:'Paid packages require a price greater than zero.'});
     const finalMessage=values.messageLimit??old.messageLimit;
     if(packageType==='MESSAGE_ADDON' && Number(finalMessage)<=0) return res.status(400).json({error:'A message add-on must add at least one message.'});
     const [row]=await db.update(subscriptionPackages).set(values).where(eq(subscriptionPackages.id,id)).returning();
@@ -887,31 +850,9 @@ app.get('/api/admin/subscriptions', requireAuth, requireAdmin, async (_req, res)
   } catch(e:any){res.status(500).json({error:e.message||'Failed to load subscriptions.'});}
 });
 
-app.post('/api/admin/subscriptions/:id/activate', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
-    const id=Number(req.params.id);
-    const [request]=await db.select({subscription:userSubscriptions,pkg:subscriptionPackages}).from(userSubscriptions).innerJoin(subscriptionPackages,eq(userSubscriptions.packageId,subscriptionPackages.id)).where(eq(userSubscriptions.id,id)).limit(1);
-    if(!request) return res.status(404).json({error:'Subscription request not found.'});
-    if(request.subscription.status!=='PENDING')return res.status(409).json({error:'Only a pending legacy request can be manually activated. Verified payments activate automatically.'});
-    const now=new Date(); let endsAt=addMonthsUtc(now,request.pkg.durationMonths);
-    if(request.pkg.packageType==='BASE') {
-      await db.update(userSubscriptions).set({status:'CANCELLED',updatedAt:now}).where(and(eq(userSubscriptions.userId,request.subscription.userId),eq(userSubscriptions.status,'ACTIVE')));
-    } else {
-      const current=await getPackageAccessSummary(request.subscription.userId);
-      if(!current.active||!current.endsAt) return res.status(409).json({error:'Activate a base package before a message add-on.'});
-      const requestedEnd=addMonthsUtc(now,request.pkg.durationMonths);
-      endsAt=requestedEnd<current.endsAt?requestedEnd:current.endsAt;
-    }
-    const [row]=await db.update(userSubscriptions).set({status:'ACTIVE',startsAt:now,endsAt,approvedById:req.user!.id,pricePaiseSnapshot:request.pkg.pricePaise,messageLimitSnapshot:request.pkg.messageLimit,notes:String(req.body?.notes||'').trim()||'Activated by admin.',updatedAt:now}).where(eq(userSubscriptions.id,id)).returning();
-    await createNotification({userId:request.subscription.userId,targetRole:'BUSINESS',type:'BILLING',title:'Package activated',message:`${request.pkg.name} is now active until ${endsAt.toISOString().slice(0,10)}.`,entityType:'SUBSCRIPTION',entityId:id});
-    res.json({success:true,subscription:row});
-  } catch(e:any){sendRuleError(res,e,'Failed to activate package.');}
-});
-
-app.post('/api/admin/subscriptions/:id/reject', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try { const id=Number(req.params.id); const [row]=await db.update(userSubscriptions).set({status:'REJECTED',notes:String(req.body?.notes||'').trim()||'Rejected by admin.',updatedAt:new Date()}).where(eq(userSubscriptions.id,id)).returning(); if(!row)return res.status(404).json({error:'Subscription request not found.'}); await createNotification({userId:row.userId,targetRole:'BUSINESS',type:'BILLING',title:'Package request rejected',message:'Your package request was not activated. Contact the administrator for details.',entityType:'SUBSCRIPTION',entityId:id}); res.json({success:true,subscription:row}); }
-  catch(e:any){res.status(500).json({error:e.message||'Failed to reject package.'});}
-});
+for (const action of ['activate','reject']) {
+  app.post(`/api/admin/subscriptions/:id/${action}`,requireAuth,requireAdmin,(_req,res)=>res.status(410).json({code:'MANUAL_APPROVAL_REMOVED',error:'Subscriptions activate automatically after verified payment. Manual approvals are disabled.'}));
+}
 
 app.get('/api/admin/businesses', requireAuth, requireAdmin, async (_req, res) => {
   const rows = await db.select({ id:users.id, phone:users.phone, email:users.email, ownerName:users.name, businessName:users.businessName, businessAddress:users.businessAddress, status:users.approvalStatus, isActive:users.isActive, createdAt:users.createdAt, lastLoginAt:users.lastLoginAt }).from(users).where(sql`${users.role} <> 'admin'`).orderBy(desc(users.createdAt));
@@ -945,9 +886,9 @@ const adminSetBusinessStatus = (target:string) => async (req:any,res:any) => {
       approvedAt:target==='ACTIVE'?new Date():b.approvedAt,
       approvedById:target==='ACTIVE'?req.user?.id:b.approvedById,
     }).where(eq(users.id,id)).returning();
-    const title = target === 'ACTIVE' ? 'Account approved' : target === 'REJECTED' ? 'Account rejected' : target === 'SUSPENDED' ? 'Account suspended' : 'Account status updated';
+    const title = target === 'ACTIVE' ? 'Account reactivated' : target === 'REJECTED' ? 'Account rejected' : target === 'SUSPENDED' ? 'Account suspended' : 'Account status updated';
     const message = target === 'ACTIVE'
-      ? 'Your GreetSync business account is approved. You can now sign in and start configuring WhatsApp automation.'
+      ? 'Your GreetSync business account is active. An active paid subscription is required for business features.'
       : target === 'REJECTED'
         ? 'Your GreetSync business registration was rejected. Contact the administrator if you need help.'
         : target === 'SUSPENDED'
@@ -957,8 +898,8 @@ const adminSetBusinessStatus = (target:string) => async (req:any,res:any) => {
     res.json(updated);
   } catch(e:any){res.status(500).json({error:e.message||'Failed to update business status.'});}
 };
-app.post('/api/admin/businesses/:id/approve', requireAuth, requireAdmin, adminSetBusinessStatus('ACTIVE'));
-app.post('/api/admin/businesses/:id/reject', requireAuth, requireAdmin, adminSetBusinessStatus('REJECTED'));
+
+
 app.post('/api/admin/businesses/:id/suspend', requireAuth, requireAdmin, adminSetBusinessStatus('SUSPENDED'));
 app.post('/api/admin/businesses/:id/reactivate', requireAuth, requireAdmin, adminSetBusinessStatus('ACTIVE'));
 
@@ -980,8 +921,8 @@ app.post('/api/admin/users/:id/approval', requireAuth, requireAdmin, async (req:
   try {
     const id = Number(req.params.id);
     const status = String(req.body?.status || '').toUpperCase();
-    if (!['ACTIVE', 'APPROVED', 'REJECTED', 'PENDING', 'PENDING_APPROVAL', 'SUSPENDED'].includes(status)) {
-      return res.status(400).json({ error: 'status must be ACTIVE, REJECTED, SUSPENDED or PENDING_APPROVAL.' });
+    if (!['ACTIVE', 'APPROVED', 'SUSPENDED'].includes(status)) {
+      return res.status(400).json({ error: 'status must be ACTIVE or SUSPENDED.' });
     }
     const normalizedStatus = status === 'APPROVED' ? 'ACTIVE' : status === 'PENDING' ? 'PENDING_APPROVAL' : status;
     const [existing] = await db.select().from(users).where(eq(users.id, id)).limit(1);
@@ -997,7 +938,7 @@ app.post('/api/admin/users/:id/approval', requireAuth, requireAdmin, async (req:
       actor: req.user?.phone || 'admin',
       details: { userId: id, businessName: existing.businessName },
     });
-    const statusTitle = normalizedStatus === 'ACTIVE' ? 'Account approved' : normalizedStatus === 'REJECTED' ? 'Account rejected' : normalizedStatus === 'SUSPENDED' ? 'Account suspended' : 'Account status updated';
+    const statusTitle = normalizedStatus === 'ACTIVE' ? 'Account reactivated' : normalizedStatus === 'REJECTED' ? 'Account rejected' : normalizedStatus === 'SUSPENDED' ? 'Account suspended' : 'Account status updated';
     await createNotification({
       userId: id,
       targetRole: 'BUSINESS',
@@ -3753,7 +3694,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-meta-return-20261209',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-self-service-20261209',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});
