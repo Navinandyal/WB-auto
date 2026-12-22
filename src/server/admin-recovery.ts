@@ -21,11 +21,17 @@ export function createAdminRecovery(store:any){
   },
   redeem:async(req:any,res:any)=>{
    res.setHeader('Cache-Control','no-store');
-   const phone=normalizeLoginPhone(req.body?.mobile||''),temporary=String(req.body?.temporaryPassword||''),password=String(req.body?.newPassword||'');
-   if(!phone||!temporary||password.length<8||password.length>256||password===temporary)return res.status(400).json({error:'Enter your mobile number, temporary password and a different new password of 8–256 characters.'});
+   const identifier=String(req.body?.identifier||req.body?.mobile||req.body?.email||'').trim();
+   const email=identifier.includes('@')?identifier.toLowerCase():null;
+   const phone=email?null:normalizeLoginPhone(identifier),temporary=String(req.body?.temporaryPassword||'').trim(),password=String(req.body?.newPassword||'');
+   if((!phone&&!email)||!temporary||password.length<8||password.length>256||password===temporary)return res.status(400).json({error:'Enter your registered mobile number or email, temporary password and a different new password of 8–256 characters.'});
    const c=await store.connect();try{
     await c.query('BEGIN');
-    const users=await c.query('SELECT id,is_active FROM users WHERE phone=$1 FOR UPDATE',[phone]);const user=users.rows[0];
+    // Email is not a unique database key: an ambiguous match must not reset any account.
+    const users=email
+      ?await c.query("SELECT id,is_active,phone FROM users WHERE lower(email)=$1 AND role<>'admin' ORDER BY id LIMIT 2 FOR UPDATE",[email])
+      :await c.query("SELECT id,is_active,phone FROM users WHERE phone=$1 AND role<>'admin' FOR UPDATE",[phone]);
+    const user=users.rows.length===1?users.rows[0]:null;
     const result=user?await c.query("SELECT *,expires_at>NOW() AS valid_time FROM password_reset_requests WHERE user_id=$1 AND used_at IS NULL AND reset_id LIKE 'admin:%' ORDER BY id DESC LIMIT 1 FOR UPDATE",[user.id]):{rows:[]};const r=result.rows[0];
     if(!user?.is_active||!r||!r.valid_time||r.attempts>=5){await c.query('ROLLBACK');return res.status(400).json({error:'Temporary password is invalid, expired or already used. Contact your administrator.'});}
     if(!verifyPassword(temporary,r.code_hash)){await c.query('UPDATE password_reset_requests SET attempts=attempts+1 WHERE id=$1',[r.id]);await c.query('COMMIT');return res.status(400).json({error:'Temporary password is invalid or expired.'});}
@@ -34,7 +40,7 @@ export function createAdminRecovery(store:any){
     await c.query('UPDATE refresh_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',[user.id]);
     await c.query('UPDATE biometric_credentials SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',[user.id]);
     await c.query("INSERT INTO audit_logs(action,actor,details) VALUES('ADMIN_RECOVERY_COMPLETED',$1,$2::jsonb)",[String(user.id),JSON.stringify({userId:user.id})]);
-    await c.query('COMMIT');res.json({success:true,message:'Password changed. Sign in with your new password.'});
+    await c.query('COMMIT');res.json({success:true,mobile:user.phone,message:'Password changed. Sign in with your registered mobile number and new password.'});
    }catch{await c.query('ROLLBACK').catch(()=>{});res.status(503).json({error:'Recovery could not finish. Please try again.'});}finally{c.release();}
   }
  };

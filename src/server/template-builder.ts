@@ -12,6 +12,8 @@ function normalizeTemplateButtons(rawButtons: unknown): any[] {
       const url=String(raw?.url||'').trim();
       if(url.length<8||url.length>2000||!/^https?:\/\//i.test(url)) throw Object.assign(new Error('Visit Website buttons require a complete http/https URL up to 2000 characters.'),{statusCode:400});
       if(/\{\{|\}\}/.test(url))throw Object.assign(new Error('Use a complete static website URL in this editor. Dynamic URLs require per-recipient button examples in WhatsApp Manager.'),{statusCode:400});
+      let parsed:URL;try{parsed=new URL(url);}catch{throw Object.assign(new Error('Visit Website buttons require a complete http/https URL.'),{statusCode:400});}
+      if(!['http:','https:'].includes(parsed.protocol)||!parsed.hostname||parsed.username||parsed.password||/\s/.test(url))throw Object.assign(new Error('Visit Website buttons require a complete http/https URL without spaces or login details.'),{statusCode:400});
       return {type:'URL',text,url};
     }
     if(type==='PHONE_NUMBER'){

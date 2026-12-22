@@ -14,7 +14,8 @@
     "db:push": "drizzle-kit push",
     "test": "node --import tsx --test --test-concurrency=2 tests/*.test.ts",
     "test:database": "node --import tsx tests/database-integration.mjs",
-    "db:prepare-supabase": "tsx src/db/prepare-supabase.ts"
+    "db:prepare-supabase": "tsx src/db/prepare-supabase.ts",
+    "ai:diagnose": "tsx src/server/check-ai-cli.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

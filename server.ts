@@ -2962,7 +2962,7 @@ app.post('/api/whatsapp/templates/ai-generate',requireAuth,requireActiveBusiness
     if(!business)return res.status(404).json({error:'Business profile not found.'});
     res.json({draft:await generateAiTemplate(req.body,business)});
   }catch(err:any){
-    if(['AI_KEY_MISSING','AI_KEY_FORMAT','AI_MODEL_INVALID','AI_KEY_REJECTED','AI_PERMISSION_DENIED','AI_MODEL_UNAVAILABLE','AI_PROJECT_SETUP','AI_REQUEST_REJECTED'].includes(err?.code))window.count=Math.max(0,window.count-1);
+    if(['AI_KEY_MISSING','AI_KEY_FORMAT','AI_MODEL_INVALID','AI_KEY_REJECTED','AI_PERMISSION_DENIED','AI_MODEL_UNAVAILABLE','AI_PROJECT_SETUP','AI_REQUEST_REJECTED','AI_PROVIDER_UNAVAILABLE'].includes(err?.code))window.count=Math.max(0,window.count-1);
     aiFailure(res,err);
   }
   finally{window.busy=false;}
@@ -3694,7 +3694,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-self-service-20261209',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-bug-report-20261222',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});

@@ -2,11 +2,28 @@ import { createHash } from 'node:crypto';
 
 const base='https://generativelanguage.googleapis.com/v1beta/';
 const modelsCache=new Map<string,{expires:number;model:string}>();
+// Retry only explicit temporary Google failures, never quota, credentials,
+// blocked prompts or an ambiguous network timeout. Keep the same total deadline.
 async function googleRequest(path:string,key:string,signal:AbortSignal,body?:any):Promise<any>{
-  const response=await fetch(base+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':key,...(body?{'Content-Type':'application/json'}:{})},signal,...(body?{body:JSON.stringify(body)}:{})});
-  let data:any;try{data=await response.json();}catch{throw Object.assign(new Error('Google returned an unreadable AI response.'),{status:response.status>=400?response.status:502});}
-  if(!response.ok||data.error)throw Object.assign(new Error(String(data.error?.message||'Google AI request failed.')),{status:response.status,error:data.error});
-  return data;
+  for(let attempt=0;attempt<2;attempt++){
+    const response=await fetch(base+path,{method:body?'POST':'GET',headers:{'x-goog-api-key':key,...(body?{'Content-Type':'application/json'}:{})},signal,...(body?{body:JSON.stringify(body)}:{})});
+    let data:any;try{data=await response.json();}catch{data={error:{message:'Google returned an unreadable AI response.'}};}
+    if(response.ok&&!data.error)return data;
+    const status=response.status>=400?response.status:502;
+    const retryAfter=response.headers.get('retry-after');
+    const wait=retryAfter===null?600:Number(retryAfter)*1000;
+    if(attempt===0&&[500,502,503].includes(status)&&Number.isFinite(wait)&&wait>=0&&wait<=2000&&!signal.aborted){
+      await new Promise<void>((resolve,reject)=>{
+        const abort=()=>{clearTimeout(timer);reject(signal.reason);};
+        const timer=setTimeout(()=>{signal.removeEventListener('abort',abort);resolve();},wait);
+        signal.addEventListener('abort',abort,{once:true});
+        if(signal.aborted)abort();
+      });
+      continue;
+    }
+    throw Object.assign(new Error(String(data.error?.message||'Google AI request failed.')),{status,error:data.error});
+  }
+  throw Object.assign(new Error('Google AI is temporarily unavailable.'),{status:503});
 }
 
 async function resolveModel(key:string,configured:string,signal:AbortSignal):Promise<string>{
