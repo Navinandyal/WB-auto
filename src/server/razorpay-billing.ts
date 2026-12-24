@@ -214,8 +214,10 @@ export function createRazorpayBilling(database:Database,gateway:Gateway,env=proc
   async function reconcile(owner:number,id:string){
     const row=await owned(id,owner);
     if(!config().configured||row.gateway_key_id!==config().keyId)throw error('Original payment credentials are required to reconcile.',503);
+    let confirmationPending=false;
     if(row.order_id){
       const payments=await gateway('orders/'+row.order_id+'/payments');
+      confirmationPending=(payments.items||[]).some((p:any)=>['authorized','created'].includes(p.status));
       for(const p of payments.items||[]){if(['captured','refunded'].includes(p.status))await applyPayment(row,p.id);else if(p.status==='failed')await failedPayment(row,p.id);}
     }else if(row.subscription_id){
       await syncAgreement(row);
@@ -226,7 +228,7 @@ export function createRazorpayBilling(database:Database,gateway:Gateway,env=proc
         if(!invoices.items||invoices.items.length<100)break;
       }
     }
-    return status(owner,id);
+    return {...await status(owner,id),confirmationPending};
   }
   async function cancel(owner:number,id:string){
     const row=await owned(id,owner);

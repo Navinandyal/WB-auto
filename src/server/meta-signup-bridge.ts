@@ -28,7 +28,7 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
   let launchToken=fragment.get('token')||'';
   try{if(launchToken)sessionStorage.setItem(key,launchToken);else launchToken=sessionStorage.getItem(key)||'';}catch(_){}
   history.replaceState(null,'',location.pathname+location.search);
-  let sdkReady=false,loadingSdk=false,loadAttempt=0,sdkTimer=null,codeTimer=null,authCode='',sessionData=null,onboardingEvent='',completing=false,finished=false,cancelled=false,returning=false,loginOpen=false;
+  let sdkReady=false,loadingSdk=false,loadAttempt=0,sdkTimer=null,codeTimer=null,cancelTimer=null,authCode='',sessionData=null,onboardingEvent='',completing=false,finished=false,cancelled=false,returning=false,loginOpen=false;
   function show(message,kind='status'){status.textContent=message;status.className=kind;}
   function returnToApp(){
     if(returning)return;returning=true;
@@ -81,7 +81,7 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
         chooseAccount(result);return;
       }
       if(!response.ok||!result.success)throw new Error(result.error||'The connection could not be completed.');
-      finished=true;try{sessionStorage.removeItem(key);}catch(_){}
+      finished=true;if(cancelTimer!==null)clearTimeout(cancelTimer);try{sessionStorage.removeItem(key);}catch(_){}
       document.getElementById('heading').textContent='Your WhatsApp is connected';document.getElementById('intro').textContent='GreetSync has securely saved your authorized account. Return to the app to view your templates and schedule messages.';
       document.getElementById('steps').hidden=true;btn.hidden=true;document.getElementById('details').hidden=false;
       document.getElementById('businessName').textContent=result.verifiedName||result.wabaName||'WhatsApp Business';document.getElementById('phone').textContent=result.displayPhoneNumber||'Connected number';document.getElementById('waba').textContent=result.wabaId||'';document.getElementById('phoneId').textContent=result.phoneNumberId||'';
@@ -95,9 +95,20 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
     let payload;try{payload=typeof event.data==='string'?JSON.parse(event.data):event.data;}catch(_){return;}
     if(!payload||payload.type!=='WA_EMBEDDED_SIGNUP')return;
     if(['FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING','FINISH'].includes(payload.event)){
+      if(cancelTimer!==null){clearTimeout(cancelTimer);cancelTimer=null;}
       sessionData=payload.data||{};onboardingEvent=payload.event;complete();
     }else if(['CANCEL','ERROR'].includes(payload.event)){
-      cancelled=true;clearCodeTimer();btn.hidden=true;show('Meta onboarding was not completed. Return to GreetSync and try again.','status error');
+      // Facebook's optional final screens can close after authorization/FINISH.
+      // Keep that terminal success; only a genuine abandoned flow is cancelled.
+      if(completing||authCode||sessionData){complete();return;}
+      if(cancelTimer!==null)clearTimeout(cancelTimer);
+      cancelTimer=setTimeout(function(){
+        cancelTimer=null;
+        if(finished||completing)return;
+        if(authCode||sessionData){complete();return;}
+        cancelled=true;clearCodeTimer();btn.hidden=true;
+        show('Meta onboarding was not completed. Return to GreetSync and try again.','status error');
+      },1500);
     }
   });
   btn.addEventListener('click',function(){
@@ -107,11 +118,17 @@ export function renderMetaSignupBridge(config:{sessionId:string;appId:string;con
     try{window.FB.login(function(response){
       loginOpen=false;
       if(response&&response.authResponse&&response.authResponse.code){
-        authCode=response.authResponse.code;if(sessionData)complete();else{show('Confirming the WhatsApp account you authorized…');clearCodeTimer();codeTimer=setTimeout(complete,8000);}
+        authCode=response.authResponse.code;cancelled=false;
+        if(cancelTimer!==null){clearTimeout(cancelTimer);cancelTimer=null;}
+        if(sessionData)complete();else{show('Confirming the WhatsApp account you authorized…');clearCodeTimer();codeTimer=setTimeout(complete,1200);}
       }else{btn.disabled=false;show('Facebook returned no authorization. If it showed JSSDK unknown host domain, ask the GreetSync administrator to enable Login with the JavaScript SDK and add '+location.origin+' to the Meta app’s Allowed Domains for the JavaScript SDK. Otherwise, retry after granting access.','status error');}
     },{config_id:CONFIG_ID,response_type:'code',override_default_response_type:true,extras:{setup:{},featureType:'whatsapp_business_app_onboarding',sessionInfoVersion:'3'}});}
     catch(_){loginOpen=false;btn.disabled=false;show('Facebook sign-in could not open. Allow the login popup and try again.','status error');}
   });
+  // A resumed browser must finish an already-authorized connection, never open
+  // another Facebook window. The server still verifies every granted asset.
+  window.addEventListener('pageshow',function(){if(authCode&&!finished&&!cancelled)complete();});
+  window.addEventListener('focus',function(){if(authCode&&!finished&&!cancelled)complete();});
   async function resumeSelection(){
     if(!launchToken){show('Return to GreetSync to open your secure connection link.','status error');return;}
     try{

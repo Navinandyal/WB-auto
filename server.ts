@@ -804,7 +804,9 @@ app.post('/api/admin/packages', requireAuth, requireAdmin, async (req: AuthReque
     if(name.length<2) return res.status(400).json({error:'Package name is required.'});
     if(!['BASE','MESSAGE_ADDON'].includes(packageType)) return res.status(400).json({error:'Package type must be BASE or MESSAGE_ADDON.'});
     if(packageType==='MESSAGE_ADDON' && messageLimit<=0) return res.status(400).json({error:'A message add-on must add at least one message.'});
-    const [row]=await db.insert(subscriptionPackages).values({name,description:String(req.body?.description||'').trim()||null,packageType,benefits,messageLimit,contactLimit,automationLimit,pricePaise,durationMonths,isActive:req.body?.isActive!==false}).returning();
+    const description=String(req.body?.description||'').trim();
+    if(Array.from(description).length>500)return res.status(400).json({error:'Package description must be 500 characters or fewer.'});
+    const [row]=await db.insert(subscriptionPackages).values({name,description:description||null,packageType,benefits,messageLimit,contactLimit,automationLimit,pricePaise,durationMonths,isActive:req.body?.isActive!==false}).returning();
     await db.insert(auditLogs).values({action:'PACKAGE_CREATED',actor:req.user!.phone,details:{packageId:row.id,name}});
     res.status(201).json(row);
   } catch(e:any){res.status(500).json({error:e.message||'Failed to create package.'});}
@@ -818,6 +820,7 @@ app.put('/api/admin/packages/:id', requireAuth, requireAdmin, async (req: AuthRe
     const values:any={updatedAt:new Date()};
     if(req.body?.name!==undefined) values.name=String(req.body.name).trim();
     if(req.body?.description!==undefined) values.description=String(req.body.description||'').trim()||null;
+    if(values.description && Array.from(values.description).length>500)return res.status(400).json({error:'Package description must be 500 characters or fewer.'});
     if(req.body?.packageType!==undefined) values.packageType=packageType;
     if(req.body?.benefits!==undefined) values.benefits=Array.isArray(req.body.benefits)?req.body.benefits.map((v:any)=>String(v).trim()).filter(Boolean):[];
     for(const k of ['messageLimit','contactLimit','automationLimit','pricePaise']) if(req.body?.[k]!==undefined) values[k]=Math.max(0,Number(req.body[k]||0));
@@ -3694,7 +3697,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-bug-report-20261222',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-admin-returns-20261224',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});

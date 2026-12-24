@@ -1,3 +1,4 @@
+import {paymentReturnUrl} from './payment-return.ts';
 import {paymentSettings} from './payment-configuration.ts';
 import {randomBytes} from 'node:crypto';
 import {createRazorpayBilling,razorpayGateway} from './razorpay-billing.ts';
@@ -33,8 +34,9 @@ export function registerPaymentRoutes(app:any,database:any,requireAuth:any,requi
   app.post('/api/billing/checkout',requireAuth,async(req:any,res:any)=>{
     try{if(req.user.role==='admin')return res.status(403).json({error:'Use a business account to purchase a package.'});
       rate('create:'+req.user.id);const base=origin();
+      const returnUrl=paymentReturnUrl(req.body?.returnUrl,env);
       const result=await billing.create(req.user.id,Number(req.body?.packageId),String(req.body?.kind||'ONCE'),String(req.body?.requestId||''),req.body?.autoPayConsent===true);
-      res.set('Cache-Control','no-store');res.json({...result,token:undefined,checkoutUrl:base+'/pay/'+result.token});
+      res.set('Cache-Control','no-store');res.json({...result,token:undefined,checkoutUrl:base+'/pay/'+result.token+(returnUrl.startsWith('https:')||returnUrl.startsWith('http:')?'?return='+encodeURIComponent(returnUrl):'')});
     }catch(error){sendError(res,error);}
   });
   app.get('/api/billing/payments',requireAuth,async(req:any,res:any)=>{
@@ -65,7 +67,7 @@ export function registerPaymentRoutes(app:any,database:any,requireAuth:any,requi
     try{const row=await billing.authorizeToken(req.params.token);const nonce=randomBytes(16).toString('hex');
       res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
         'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}' https://checkout.razorpay.com https://*.razorpay.com; style-src 'unsafe-inline'; frame-src https:; connect-src 'self' https://*.razorpay.com https://*.razorpay.in; img-src data: https:; base-uri 'none'; frame-ancestors 'none'; form-action https://*.razorpay.com`});
-      res.type('html').send(paymentCheckoutPage(row,billing.config().keyId,nonce,billing.config().cycles));
+      res.type('html').send(paymentCheckoutPage(row,billing.config().keyId,nonce,billing.config().cycles,paymentReturnUrl(req.query.return,env)));
     }catch(error:any){res.status(error.statusCode||503).type('text').send(error.statusCode?error.message:'Checkout unavailable. Return to Billing to check payment status.');}
   });
   for(const action of ['verify','status'])app.post('/pay/:token/'+action,async(req:any,res:any)=>{
