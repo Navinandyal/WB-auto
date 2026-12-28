@@ -86,9 +86,10 @@ app.use(trafficMetrics.middleware);
 app.use((req, res, next) => {
   const reference = randomBytes(8).toString('hex');
   res.setHeader('X-GreetSync-Request-ID', reference);
+  res.setHeader('X-GreetSync-Response-Origin', 'application');
   const started = Date.now();
   res.on('finish', () => {
-    if (res.statusCode >= 500) console.warn('[API]', JSON.stringify({reference,method:req.method,path:req.route?.path || 'unmatched',status:res.statusCode,durationMs:Date.now()-started}));
+    if (res.statusCode >= 500 || res.statusCode === 429) console.warn('[API]', JSON.stringify({reference,method:req.method,path:req.route?.path || 'unmatched',status:res.statusCode,durationMs:Date.now()-started}));
   });
   next();
 });
@@ -3697,7 +3698,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-admin-returns-20261224',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-login-routing-20261228',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});

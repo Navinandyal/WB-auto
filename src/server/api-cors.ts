@@ -19,7 +19,7 @@ export function createApiCors(env: NodeJS.ProcessEnv = process.env): RequestHand
     }catch{}
     if(!allowed)return res.status(403).json({code:'WEB_ORIGIN_NOT_ALLOWED',error:'This web address is not enabled for GreetSync. Ask the administrator to configure CORS_ALLOWED_ORIGINS.'});
     res.setHeader('Access-Control-Allow-Origin',origin);
-    res.setHeader('Access-Control-Expose-Headers','X-GreetSync-Request-ID, Retry-After');
+    res.setHeader('Access-Control-Expose-Headers','X-GreetSync-Request-ID, X-GreetSync-Response-Origin, Retry-After');
     if(req.method!=='OPTIONS')return next();
     res.vary('Access-Control-Request-Method');res.vary('Access-Control-Request-Headers');
     const methods=['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'];
