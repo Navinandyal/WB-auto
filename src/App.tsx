@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
-import { DashboardView } from './components/DashboardView.tsx';
-import { WhatsAppSettingsView } from './components/WhatsAppSettingsView.tsx';
-import { ContactsView } from './components/ContactsView.tsx';
-import { TemplatesView } from './components/TemplatesView.tsx';
-import { CreateAutomationView } from './components/CreateAutomationView.tsx';
-import { ScheduledAutomationsView } from './components/ScheduledAutomationsView.tsx';
-import { BirthdayView } from './components/BirthdayView.tsx';
+const DashboardView=lazy(()=>import('./components/DashboardView.tsx').then(module=>({default:module.DashboardView})));
+const WhatsAppSettingsView=lazy(()=>import('./components/WhatsAppSettingsView.tsx').then(module=>({default:module.WhatsAppSettingsView})));
+const ContactsView=lazy(()=>import('./components/ContactsView.tsx').then(module=>({default:module.ContactsView})));
+const TemplatesView=lazy(()=>import('./components/TemplatesView.tsx').then(module=>({default:module.TemplatesView})));
+const CreateAutomationView=lazy(()=>import('./components/CreateAutomationView.tsx').then(module=>({default:module.CreateAutomationView})));
+const ScheduledAutomationsView=lazy(()=>import('./components/ScheduledAutomationsView.tsx').then(module=>({default:module.ScheduledAutomationsView})));
+const BirthdayView=lazy(()=>import('./components/BirthdayView.tsx').then(module=>({default:module.BirthdayView})));
 import { DashboardData } from './types.ts';
 import {
   LayoutDashboard,
@@ -163,8 +163,9 @@ const MainApp: React.FC = () => {
       </header>
 
       {/* Main View Container */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {activeTab === 'dashboard' && (
+      <main key={activeTab} className="page-enter flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <Suspense fallback={<div role="status" aria-label="Loading screen" className="skeleton h-96 rounded-2xl"/>}>
+        {activeTab === 'dashboard'  && (
           <DashboardView
             data={dashboardData}
             loading={loadingStats}
@@ -206,7 +207,7 @@ const MainApp: React.FC = () => {
             isAccountConfigured={Boolean(dashboardData?.connection?.configured)}
           />
         )}
-      </main>
+      </Suspense></main>
 
       {/* Footer */}
       <footer className="border-t border-slate-900 py-4 text-center text-xs text-slate-500">

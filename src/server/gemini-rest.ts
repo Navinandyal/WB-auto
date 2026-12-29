@@ -1,3 +1,4 @@
+import {dependencyFetch as fetch} from './platform/runtime.ts';
 import { createHash } from 'node:crypto';
 
 const base='https://generativelanguage.googleapis.com/v1beta/';

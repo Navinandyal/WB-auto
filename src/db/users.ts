@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db, isDatabaseConnected } from './index.ts';
 import { users } from './schema.ts';
-import { hashPassword, normalizeLoginPhone } from '../lib/password-auth.ts';
+import { hashPasswordAsync as hashPassword, normalizeLoginPhone } from '../lib/password-auth.ts';
 
 export async function getOrCreateUser(uid: string, email: string, name?: string) {
   if (!isDatabaseConnected) {
@@ -31,14 +31,15 @@ export async function ensureFixedAdminUser(store: any = db, connected = isDataba
   // Preserve an existing administrator password across restarts. WhatsApp/business
   // automation credentials are NOT stored here and are never shared globally.
   const phone = normalizeLoginPhone(FIXED_ADMIN_MOBILE);
-  const password = FIXED_ADMIN_PASSWORD;
+  const password = process.env.BOOTSTRAP_ADMIN_PASSWORD||FIXED_ADMIN_PASSWORD;
   const name = FIXED_ADMIN_NAME;
   const email = FIXED_ADMIN_EMAIL;
   const uid = 'fixed_admin';
 
   if (!phone) throw new Error('Fixed administrator mobile number is invalid.');
   const byUid = await store.select().from(users).where(eq(users.uid, uid)).limit(1);
-  const passwordHash = hashPassword(password);
+  if(process.env.NODE_ENV==='production'&&!byUid[0]?.passwordHash&&!process.env.BOOTSTRAP_ADMIN_PASSWORD)throw new Error('Set BOOTSTRAP_ADMIN_PASSWORD before creating the first administrator. Existing administrator passwords are preserved.');
+  const passwordHash=byUid[0]?.passwordHash||await hashPassword(password);
 
   if (byUid[0]) {
     const updated = await store.update(users).set({

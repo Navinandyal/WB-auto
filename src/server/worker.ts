@@ -59,16 +59,20 @@ export class AutomationWorker {
   constructor(private readonly db: typeof defaultDb = defaultDb,
     private readonly pause: (ms:number)=>Promise<void> = ms=>new Promise(resolve=>setTimeout(resolve,ms))) {}
   private isProcessing = false;
+  private stopping=false;
+  private activeRuns=0;
+  private initialTimer:NodeJS.Timeout|null=null;
   private intervalTimer: NodeJS.Timeout | null = null;
   private pollIntervalMs = 5000; // Check every 5 seconds
   private lastWarningLogged = 0;
 
   start() {
     if (this.intervalTimer) return;
+    this.stopping=false;
     console.log('[Worker] Starting scheduled WhatsApp automation worker...');
 
     // Run initial check after short delay
-    setTimeout(() => {
+    this.initialTimer=setTimeout(() => {
       this.tick();
     }, 2000);
 
@@ -78,6 +82,8 @@ export class AutomationWorker {
   }
 
   stop() {
+    this.stopping=true;
+    if(this.initialTimer)clearTimeout(this.initialTimer);
     if (this.intervalTimer) {
       clearInterval(this.intervalTimer);
       this.intervalTimer = null;
@@ -90,7 +96,7 @@ export class AutomationWorker {
   }
 
   private async tick() {
-    if (this.isProcessing) return;
+    if (this.stopping||this.isProcessing) return;
 
     try {
       this.isProcessing = true;
@@ -118,6 +124,9 @@ export class AutomationWorker {
   }
 
   private async processDueAutomations(options?: { forceId?: number; forceAll?: boolean; simulate?: boolean }): Promise<WorkerRunResult> {
+    if(this.stopping)return {processed:0,successCount:0,failureCount:0,message:'Worker is draining.'};
+    this.activeRuns++;
+    try {
     const now = new Date();
     const forceId = options?.forceId;
     const forceAll = options?.forceAll ?? false;
@@ -132,7 +141,9 @@ export class AutomationWorker {
     }
 
     return { processed: 0, successCount: 0, failureCount: 0, message: 'Database unavailable; automation processing is paused to avoid mock/local data.' };
+    }finally{this.activeRuns--;}
   }
+  async drain(timeoutMs=90000){this.stop();const until=Date.now()+timeoutMs;while(this.activeRuns>0&&Date.now()<until)await new Promise(resolve=>setTimeout(resolve,100));return this.activeRuns===0;}
 
   private async processDatabaseAutomations(
     now: Date,
@@ -181,6 +192,7 @@ export class AutomationWorker {
     const details: Array<{ id: number; contactName: string; status: string; error?: string }> = [];
 
     for (const job of dueJobs) {
+      if(this.stopping)break;
       const { automation, contact, template } = job;
 
       // Hard tenant boundary: an automation may only use contacts/templates owned by

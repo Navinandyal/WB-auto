@@ -43,7 +43,7 @@ export const createPool = () => {
       global._postgresPool = new Pool({
         connectionString,
         ssl: isLocal || sslDisabled ? false : { rejectUnauthorized: false },
-        max: 4,
+        max: Math.max(1,Math.min(20,Number(process.env.DB_POOL_MAX||4))),
         connectionTimeoutMillis: 20000,
         idleTimeoutMillis: 30000,
       });
@@ -64,7 +64,7 @@ export const createPool = () => {
         port,
         user,
         database,
-        max: 10,
+        max: Math.max(1,Math.min(20,Number(process.env.DB_POOL_MAX||4))),
         connectionTimeoutMillis: 4000,
       };
 
@@ -371,6 +371,8 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
           error_message TEXT,
           executed_at TIMESTAMP DEFAULT NOW()
         );
+        CREATE INDEX IF NOT EXISTS contact_group_members_contact_idx ON contact_group_members(contact_id,group_id);
+        CREATE INDEX IF NOT EXISTS contacts_owner_cursor_idx ON contacts(owner_user_id,id DESC);
         CREATE INDEX IF NOT EXISTS contacts_owner_phone_idx ON contacts(owner_user_id, phone);
         CREATE INDEX IF NOT EXISTS automations_owner_feed_idx ON automations(owner_user_id,id DESC);
         CREATE INDEX IF NOT EXISTS automations_owner_claim_idx ON automations(owner_user_id,locked_at DESC NULLS LAST);

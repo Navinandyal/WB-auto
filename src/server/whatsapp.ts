@@ -1,3 +1,4 @@
+import {dependencyFetch as fetch} from './platform/runtime.ts';
 import { bodyLengthCheck } from './message-length.ts';
 import {verifyMessageMedia} from './media-check.ts';
 import { metaErrorText } from './marketing-limits.ts';

@@ -1,3 +1,12 @@
+import {installStructuredLogging} from './src/server/platform/logging.ts';
+import {context,trace} from '@opentelemetry/api';
+import {apiSpan,endApiSpan,closeTelemetry} from './src/server/platform/telemetry.ts';
+import {logEvent,rateLimit,sharedCache,invalidateSharedCache,sharedRedis,closeSharedRedis} from './src/server/platform/runtime.ts';
+import {compression,compressedAssets} from './src/server/platform/compression.ts';
+import {cookieAuthentication,sessionCookies,clearSessionCookies,readCookie} from './src/server/platform/cookies.ts';
+import {optimizePhoto} from './src/server/platform/photos.ts';
+import {readContactPage} from './src/server/platform/contact-page.ts';
+import {passwordNeedsUpgrade} from './src/lib/password-auth.ts';
 import {registerPaymentRoutes} from './src/server/payment-routes.ts';
 import {isValidPersonName,isValidEmailSyntax} from './src/server/profile-validation.ts';
 import {resolveRecipientMarkers} from './src/server/message-length.ts';
@@ -59,10 +68,10 @@ import {
   userSubscriptions,
   templateSuggestions,
 } from './src/db/schema.ts';
-import { eq, desc, asc, sql, and, count, inArray, or, like, gt, gte, lte, isNull } from 'drizzle-orm';
+import { eq, desc, asc, sql, and, count, getTableColumns, ilike, inArray, or, like, gt, gte, lte, isNull } from 'drizzle-orm';
 import { requireAuth, requireAdmin, AuthRequest } from './src/middleware/auth.ts';
 import { ensureFixedAdminUser } from './src/db/users.ts';
-import { createAccessToken, createRefreshToken, createPurposeToken, verifyPurposeToken, hashPassword, hashRefreshToken, normalizeLoginPhone, verifyPassword } from './src/lib/password-auth.ts';
+import { createAccessToken, createRefreshToken, createPurposeToken, verifyPurposeToken, hashPasswordAsync as hashPassword, hashRefreshToken, normalizeLoginPhone, verifyPasswordAsync as verifyPassword } from './src/lib/password-auth.ts';
 import { WhatsAppService } from './src/server/whatsapp.ts';
 import { automationWorker } from './src/server/worker.ts';
 import { resolveWhatsAppCredentials, encryptedCredentialValues } from './src/server/credentials.ts';
@@ -78,29 +87,41 @@ import {
   monthlyMessageUsage,
 } from './src/server/subscriptions.ts';
 
+installStructuredLogging();
 const app = express();
+let runningServer:ReturnType<typeof app.listen>|undefined;
+let shuttingDown=false;
+app.disable('x-powered-by');
+app.set('trust proxy',Math.max(0,Math.min(2,Number(process.env.TRUST_PROXY_HOPS||'1'))));
+app.use(compression());
+app.use(invalidateSharedCache);
 const trafficMetrics=createTrafficMetrics();
 app.use(trafficMetrics.middleware);
-// Correlate failed phone requests with Render logs without logging credentials,
-// query strings, contacts, template contents or reset codes.
-app.use((req, res, next) => {
-  const reference = randomBytes(8).toString('hex');
-  res.setHeader('X-GreetSync-Request-ID', reference);
-  res.setHeader('X-GreetSync-Response-Origin', 'application');
-  const started = Date.now();
-  res.on('finish', () => {
-    if (res.statusCode >= 500 || res.statusCode === 429) console.warn('[API]', JSON.stringify({reference,method:req.method,path:req.route?.path || 'unmatched',status:res.statusCode,durationMs:Date.now()-started}));
-  });
-  next();
+// Trace/log registered routes only, never query strings or credentials.
+app.use((req,res,next)=>{
+ const reference=randomBytes(8).toString('hex'),started=performance.now(),span=apiSpan(req.method);
+ res.setHeader('X-GreetSync-Request-ID',reference);res.setHeader('X-GreetSync-Response-Origin','application');
+ res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');
+ res.once('finish',()=>{const route=req.route?.path||'unmatched';endApiSpan(span,req.method+' '+route,res.statusCode);logEvent('api.request',{reference,method:req.method,route,status:res.statusCode,durationMs:Math.round(performance.now()-started),traceId:span.spanContext().traceId});});
+ context.with(trace.setSpan(context.active(),span),next);
 });
+app.get('/api/health/live',(_req,res)=>res.json({status:'alive'}));
+app.get('/api/health/ready',async(_req,res)=>{try{await pool.query('SELECT 1');res.json({status:'ready'});}catch{res.status(503).json({status:'unavailable'});}});
 const PORT = Number(process.env.PORT || 3000);
 if (!Number.isFinite(PORT) || PORT <= 0) {
   throw new Error('Invalid PORT environment variable.');
 }
 
 // Answer browser preflights before database checks or authentication.
+app.use('/api',(_req,res,next)=>{res.setHeader('Cache-Control','private, no-store');next();});
 app.use('/api',createApiCors());
+app.use(['/api/auth/login','/api/auth/mobile-login','/api/auth/biometric/login','/api/auth/register','/api/auth/refresh'],express.json({limit:'16kb'}));
 app.use(express.json({ limit: '30mb', verify: (req:any,_res,buffer) => { req.rawBody=Buffer.from(buffer); } }));
+app.use('/api',cookieAuthentication);
+const loginIpLimit=rateLimit({limit:120,seconds:60,key:req=>'login-ip:'+req.ip});
+const loginAccountLimit=rateLimit({limit:15,seconds:900,key:req=>'login-account:'+(req.body?.credentialId?String(req.body.credentialId):normalizeLoginPhone(String(req.body?.mobile||req.body?.phone||'')))});
+for(const endpoint of ['/api/auth/login','/api/auth/mobile-login','/api/auth/biometric/login','/api/auth/register'])app.use(endpoint,loginIpLimit,loginAccountLimit);
+
 
 // Database outages are availability failures, never invalid-password failures.
 app.use('/api/auth', async (_req, res, next) => {
@@ -357,7 +378,7 @@ async function initializeApplicationServices() {
 
   // Workers run while this instance is awake. Supabase Cron wakes free instances
   // every 20 minutes; overdue jobs remain in PostgreSQL during idle sleep.
-  automationWorker.start();
+  if(process.env.WORKER_ENABLED!=='false')automationWorker.start();
 
   setTimeout(() => {
     WishflowService.syncAllContactsBirthdays()
@@ -413,7 +434,7 @@ app.post('/api/auth/register', async (req, res) => {
       uid: `business_${digits}_${Date.now()}`,
       email: email || `${digits}@business.local`,
       phone,
-      passwordHash: hashPassword(password),
+      passwordHash: await hashPassword(password),
       name,
       businessName,
       businessAddress: businessAddress || null,
@@ -463,8 +484,12 @@ async function mobileLoginHandler(req: any, res: any) {
     const rememberMe = req.body?.rememberMe !== false;
     if (!phone || !password) return res.status(400).json({ error: 'Mobile number and password are required.' });
     const [account] = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
-    if (!account || !account.passwordHash || !verifyPassword(password, account.passwordHash)) {
+    if (!account || !account.passwordHash || !await verifyPassword(password, account.passwordHash)) {
       return res.status(401).json({ code: 'INVALID_CREDENTIALS', error: 'Invalid mobile number or password.' });
+    }
+    if(passwordNeedsUpgrade(account.passwordHash)){
+      const upgraded=await hashPassword(password);
+      await db.update(users).set({passwordHash:upgraded}).where(and(eq(users.id,account.id),eq(users.passwordHash,account.passwordHash)));
     }
     const status = String(account.approvalStatus || '').toUpperCase();
     if (account.role !== 'admin') {
@@ -493,12 +518,22 @@ async function mobileLoginHandler(req: any, res: any) {
         displayPhoneNumber: wa.displayPhoneNumber || wa.businessPhone || '',
       };
     }
+    if(req.body?.client==='web'){sessionCookies(res,accessToken,refreshToken,rememberMe);return res.json({success:true,cookieSession:true,expiresIn:900,user,whatsappConnection});}
     res.json({ success: true, accessToken, refreshToken, token: accessToken, expiresIn: 900, rememberMe, user, whatsappConnection });
   } catch (err: any) {
     console.error('Mobile login error:', err);
     res.status(503).json({ code: 'AUTH_SERVICE_UNAVAILABLE', error: 'Sign-in could not finish. Please try again shortly; this is not an invalid-password response.' });
   }
 }
+app.post('/api/auth/web-session',requireAuth,async(req:AuthRequest,res)=>{
+ try{
+ const [account]=await db.select().from(users).where(eq(users.id,req.user!.id)).limit(1);
+ if(!account)return res.status(401).json({error:'Account unavailable.'});
+ const user=publicUserPayload(account),refresh=createRefreshToken();
+ await db.insert(refreshSessions).values({userId:account.id,tokenHash:hashRefreshToken(refresh),expiresAt:new Date(Date.now()+86400000)});
+ sessionCookies(res,createAccessToken(user),refresh,false);res.json({user,cookieSession:true});
+ }catch{res.status(503).json({error:'Unable to create web session.'});}
+});
 app.post('/api/auth/login', mobileLoginHandler);
 app.post('/api/auth/mobile-login', mobileLoginHandler);
 
@@ -514,7 +549,7 @@ app.post('/api/auth/biometric/enable', requireAuth, async (req: AuthRequest, res
     await pool.query('UPDATE biometric_credentials SET revoked_at = NOW() WHERE user_id = $1 AND device_label = $2 AND revoked_at IS NULL', [req.user.id, deviceLabel]);
     await pool.query(
       'INSERT INTO biometric_credentials (user_id, credential_id, secret_hash, device_label) VALUES ($1, $2, $3, $4)',
-      [req.user.id, credentialId, hashPassword(secret), deviceLabel],
+      [req.user.id, credentialId, await hashPassword(secret), deviceLabel],
     );
     res.json({ success: true, credentialId, secret, deviceLabel });
   } catch (err: any) {
@@ -554,7 +589,7 @@ app.post('/api/auth/biometric/login', async (req, res) => {
       LIMIT 1
     `, [credentialId]);
     const account: any = result.rows[0];
-    if (!account || !verifyPassword(secret, account.secret_hash)) {
+    if (!account || !await verifyPassword(secret, account.secret_hash)) {
       return res.status(401).json({ code: 'BIOMETRIC_CREDENTIAL_INVALID', error: 'Biometric login is no longer valid. Sign in with your password and enable biometrics again.' });
     }
     const status = String(account.approval_status || '').toUpperCase();
@@ -576,7 +611,7 @@ app.post('/api/auth/biometric/login', async (req, res) => {
 
 app.post('/api/auth/refresh', async (req, res) => {
   try {
-    const refreshToken = String(req.body?.refreshToken || '').trim();
+    const refreshToken = String(req.body?.refreshToken || readCookie(req,'refresh') || '').trim();
     if (!refreshToken) return res.status(400).json({ error: 'Refresh token is required.' });
     const [session] = await db.select().from(refreshSessions).where(and(eq(refreshSessions.tokenHash, hashRefreshToken(refreshToken)), isNull(refreshSessions.revokedAt), gt(refreshSessions.expiresAt, new Date()))).limit(1);
     if (!session) return res.status(401).json({ error: 'Refresh session is invalid or expired.' });
@@ -585,13 +620,16 @@ app.post('/api/auth/refresh', async (req, res) => {
     const status = String(account.approvalStatus || '').toUpperCase();
     if (account.role !== 'admin' && !['ACTIVE','APPROVED'].includes(status)) return res.status(403).json({ error: 'Account approval is required.' });
     const user = publicUserPayload(account);
-    res.json({ accessToken: createAccessToken(user), expiresIn: 900, user });
+    const accessToken=createAccessToken(user);
+    if(readCookie(req,'refresh')){sessionCookies(res,accessToken,refreshToken);return res.json({cookieSession:true,expiresIn:900,user});}
+    res.json({accessToken,expiresIn:900,user});
   } catch (err: any) { res.status(500).json({ error: err.message || 'Unable to refresh session.' }); }
 });
 
 app.post('/api/auth/logout', async (req, res) => {
+  clearSessionCookies(res);
   try {
-    const refreshToken = String(req.body?.refreshToken || '').trim();
+    const refreshToken = String(req.body?.refreshToken || readCookie(req,'refresh') || '').trim();
     if (refreshToken) await db.update(refreshSessions).set({ revokedAt: new Date() }).where(eq(refreshSessions.tokenHash, hashRefreshToken(refreshToken)));
     // Logout revokes only this app session. Business-owned data, including the encrypted
     // WhatsApp connection/access token, remains stored on the backend for the same account.
@@ -631,7 +669,7 @@ app.put('/api/profile', requireAuth, async (req: AuthRequest, res) => {
     const businessAddress = String(req.body?.businessAddress ?? account.businessAddress ?? '').trim();
     let businessLogoData = account.businessLogoData || null;
     if (Object.prototype.hasOwnProperty.call(req.body || {}, 'businessLogoData')) {
-      businessLogoData = validateImageData(req.body?.businessLogoData, 2_500_000);
+      businessLogoData = await optimizePhoto(validateImageData(req.body?.businessLogoData, 2_500_000));
     }
 
     if (!isValidPersonName(name)) {
@@ -724,7 +762,7 @@ app.post('/api/account/deactivate', requireAuth, async(req:AuthRequest,res)=>{
   try {
     if(req.user!.role==='admin')return res.status(403).json({error:'The platform administrator cannot be deactivated here.'});
     const [account]=await db.select().from(users).where(eq(users.id,req.user!.id)).limit(1);
-    if(!account?.passwordHash||!verifyPassword(String(req.body?.password||''),account.passwordHash))return res.status(401).json({error:'Enter your correct current password.'});
+    if(!account?.passwordHash||!await verifyPassword(String(req.body?.password||''),account.passwordHash))return res.status(401).json({error:'Enter your correct current password.'});
     const now=new Date();
     await paymentBilling.closeAccount(req.user!.id,async c=>{
       await c.query("UPDATE users SET is_active=FALSE,approval_status='DEACTIVATED',deletion_requested_at=NULL,purge_after=NULL WHERE id=$1",[req.user!.id]);
@@ -748,7 +786,7 @@ app.post('/api/account/delete', requireAuth, async (req: AuthRequest, res) => {
     const password = String(req.body?.password || '');
     if (!password) return res.status(400).json({ error: 'Enter your current password to delete the account.' });
     const [account] = await db.select().from(users).where(eq(users.id, req.user.id)).limit(1);
-    if (!account || !account.passwordHash || !verifyPassword(password, account.passwordHash)) {
+    if (!account || !account.passwordHash || !await verifyPassword(password, account.passwordHash)) {
       return res.status(401).json({ code: 'INVALID_PASSWORD', error: 'The password is incorrect.' });
     }
     const now = new Date();
@@ -767,7 +805,7 @@ app.post('/api/account/delete', requireAuth, async (req: AuthRequest, res) => {
     res.status(500).json({ error: err.message || 'Unable to delete account.' });
   }
 });
-app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req, res) => {
+app.get('/api/admin/overview', requireAuth, requireAdmin, sharedCache(), async (_req, res) => {
   try {
     const [[businesses], [pending], [contactCount], [automationCount], [messageCount]] = await Promise.all([
       db.select({ val: count() }).from(users).where(sql`${users.role} <> 'admin'`),
@@ -974,7 +1012,7 @@ app.put('/api/admin/users/:id', requireAuth, requireAdmin, async (req: AuthReque
     if (req.body?.password) {
       const password = String(req.body.password);
       if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
-      update.passwordHash = hashPassword(password);
+      update.passwordHash = await hashPassword(password);
     }
     const [updated] = await db.update(users).set(update).where(eq(users.id, id)).returning();
     res.json(updated);
@@ -1228,7 +1266,7 @@ app.post('/api/admin/automations/:id/:action', requireAuth, requireAdmin, async 
   } catch (e:any) { res.status(500).json({ error: e.message || 'Failed to control automation.' }); }
 });
 
-app.get('/api/admin/reports', requireAuth, requireAdmin, async (_req, res) => {
+app.get('/api/admin/reports', requireAuth, requireAdmin, sharedCache(), async (_req, res) => {
   try {
     const [businesses, contactRows, automationRows, messageRows, templateRows] = await Promise.all([
       db.select({id:users.id,name:users.name,businessName:users.businessName,status: users.approvalStatus, isActive: users.isActive, createdAt:users.createdAt}).from(users).where(sql`${users.role} <> 'admin'`),
@@ -1309,7 +1347,7 @@ app.post('/api/notifications/read-all', requireAuth, async (req: AuthRequest, re
    2. BUSINESS DASHBOARD STATS
    ========================================================================= */
 
-app.get('/api/dashboard/stats', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/dashboard/stats', requireAuth, sharedCache(), async (req: AuthRequest, res) => {
   try {
     const ownerUserId = req.user!.id;
     const { start: todayStart, end: todayEnd } = istDayRange();
@@ -2198,6 +2236,8 @@ app.get('/api/contacts/audience',requireAuth,async(req:AuthRequest,res)=>{
  catch{res.status(503).json({error:'Contact selection is temporarily unavailable.'});}
 });
 
+app.post('/api/media/photos/optimize',requireAuth,async(req,res)=>{try{res.json({data:await optimizePhoto(req.body?.data)});}catch(error:any){res.status(error.statusCode||400).json({error:error.message});}});
+app.get('/api/contacts/page',requireAuth,async(req:AuthRequest,res)=>{try{res.json(await readContactPage(pool,req.user!.id,req.user!.role==='admin',req.query));}catch(error:any){res.status(error.statusCode||503).json({error:'Contacts could not load. Check the page size and try again.'});}});
 app.get('/api/contacts', requireAuth, async (req: AuthRequest, res) => {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
@@ -2271,7 +2311,7 @@ app.post('/api/contacts', requireAuth, requireActiveBusinessPackage, async (req:
       dob: validIsoBirthDate(dob),
       birthdayAutomationEnabled: birthdayAutomationEnabled !== false,
       notes: cleanNotes || null,
-      avatarData: validateImageData(avatarData, 900_000),
+      avatarData: await optimizePhoto(validateImageData(avatarData, 900_000)),
     }).returning();
 
     for (const groupId of selectedGroups) {
@@ -2332,7 +2372,7 @@ app.put('/api/contacts/:id', requireAuth, requireActiveBusinessPackage, async (r
     }
     if (dob !== undefined) updateData.dob = validIsoBirthDate(dob);
     if (typeof birthdayAutomationEnabled === 'boolean') updateData.birthdayAutomationEnabled = birthdayAutomationEnabled;
-    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'avatarData')) updateData.avatarData = validateImageData(avatarData, 900_000);
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'avatarData')) updateData.avatarData = await optimizePhoto(validateImageData(avatarData, 900_000));
 
     let selectedGroups: number[] | null = null;
     if (Array.isArray(groupIds) && req.user?.role !== 'admin') {
@@ -2489,7 +2529,7 @@ app.post('/api/contacts/import-device', requireAuth, requireActiveBusinessPackag
         const [dupe]=await tx.select({id:contacts.id}).from(contacts).where(and(eq(contacts.ownerUserId,req.user!.id),eq(contacts.phone,check.normalized!))).limit(1);
         if(dupe){skipped++;importedContactIds.push(dupe.id);continue;}
         let avatarData: string | null = null;
-        try { avatarData = validateImageData(row.avatarData, 900_000); } catch (error: any) {
+        try { avatarData = await optimizePhoto(validateImageData(row.avatarData, 900_000)); } catch (error: any) {
           errors.push({row:i+1,name,error:error.message||'Invalid contact photo'}); failed++; continue;
         }
         const [insertedContact] = await tx.insert(contacts).values({
@@ -2512,20 +2552,15 @@ app.post('/api/contacts/import-device', requireAuth, requireActiveBusinessPackag
   } catch(err:any){sendRuleError(res,err,'Device contact import failed.');}
 });
 
-app.get('/api/contact-groups', requireAuth, async (req: AuthRequest, res) => {
+app.get('/api/contact-groups', requireAuth, sharedCache(), async (req: AuthRequest, res) => {
   try {
     if (req.user?.role === 'admin') return res.json([]);
     const search = String(req.query?.search || '').trim().toLowerCase();
-    const groups = await db.select().from(contactGroups)
-      .where(eq(contactGroups.ownerUserId, req.user!.id))
-      .orderBy(desc(contactGroups.createdAt));
-    const filtered = search ? groups.filter((group) => group.name.toLowerCase().includes(search)) : groups;
-    const out = [];
-    for (const group of filtered) {
-      const [memberCount] = await db.select({ val: count() }).from(contactGroupMembers).where(eq(contactGroupMembers.groupId, group.id));
-      out.push({ ...group, memberCount: Number(memberCount?.val || 0) });
-    }
-    res.json(out);
+    const groups = await db.select({...getTableColumns(contactGroups),memberCount:count(contactGroupMembers.contactId)})
+      .from(contactGroups).leftJoin(contactGroupMembers,eq(contactGroupMembers.groupId,contactGroups.id))
+      .where(and(eq(contactGroups.ownerUserId,req.user!.id),search?ilike(contactGroups.name,'%'+search+'%'):undefined))
+      .groupBy(contactGroups.id).orderBy(desc(contactGroups.createdAt));
+    res.json(groups.map(group=>({...group,memberCount:Number(group.memberCount)})));
   } catch (err: any) { res.status(500).json({ error: err.message || 'Failed to load groups.' }); }
 });
 
@@ -2549,7 +2584,7 @@ app.post('/api/contact-groups', requireAuth, requireActiveBusinessPackage, async
     if (contactIds.length) {
       const owned = await db.select({id: contacts.id}).from(contacts)
         .where(and(eq(contacts.ownerUserId, req.user!.id), inArray(contacts.id, contactIds)));
-      for (const contact of owned) await db.insert(contactGroupMembers).values({ groupId: group.id, contactId: contact.id }).onConflictDoNothing();
+      if(owned.length)await db.insert(contactGroupMembers).values(owned.map(contact=>({groupId:group.id,contactId:contact.id}))).onConflictDoNothing();
     }
     res.status(201).json(group);
   } catch (err: any) {
@@ -2603,7 +2638,7 @@ app.put('/api/contact-groups/:id', requireAuth, requireActiveBusinessPackage, as
       if(ids.length){
         const owned=await db.select({id:contacts.id}).from(contacts)
           .where(and(eq(contacts.ownerUserId,req.user!.id),inArray(contacts.id,ids)));
-        for(const contact of owned) await db.insert(contactGroupMembers).values({groupId:id,contactId:contact.id}).onConflictDoNothing();
+        if(owned.length)await db.insert(contactGroupMembers).values(owned.map(contact=>({groupId:id,contactId:contact.id}))).onConflictDoNothing();
       }
     }
     res.json({success:true});
@@ -3214,7 +3249,7 @@ app.get('/api/automation-statuses',requireAuth,async(req:AuthRequest,res)=>{
  }catch(error:any){res.status(error.statusCode===400?400:503).json({error:error.statusCode===400?error.message:'Message status is temporarily unavailable.'});}
 });
 
-app.get('/api/automation-summary',requireAuth,async(req:AuthRequest,res)=>{
+app.get('/api/automation-summary',requireAuth,sharedCache(),async(req:AuthRequest,res)=>{
  try{res.set('Cache-Control','private, no-store');res.json(await readAutomationSummary(pool,req.user!.role==='admin'?null:req.user!.id));}
  catch{res.status(503).json({error:'Message totals are temporarily unavailable.'});}
 });
@@ -3698,7 +3733,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-login-no-timer-20261228',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-platform-20261229',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});
@@ -3724,15 +3759,18 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    app.use(compressedAssets(distPath));
+    app.use((req,res,next)=>/\.(?:cjs|map)$|(?:^|\/)\./i.test(req.path)?res.sendStatus(404):next());
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer=runningServer=app.listen(PORT, '0.0.0.0', () => {
     console.log(`[App] WhatsApp Message Automation running on http://0.0.0.0:${PORT}`);
   });
+  httpServer.requestTimeout=60000;httpServer.headersTimeout=30000;httpServer.keepAliveTimeout=65000;
 }
 
 startServer().catch((error) => {
@@ -3741,10 +3779,12 @@ startServer().catch((error) => {
 });
 
 async function shutdown(signal: string) {
+  if(shuttingDown)return;shuttingDown=true;
+  const closed=new Promise<void>(resolve=>{if(!runningServer)return resolve();runningServer.close(()=>resolve());setTimeout(()=>{runningServer?.closeAllConnections();resolve();},60000).unref();});
   console.log(`[Shutdown] ${signal} received.`);
-  try { automationWorker.stop(); } catch {}
+  try { await automationWorker.drain(); } catch {}
   if (accountPurgeTimer) clearInterval(accountPurgeTimer);
-  try { await pool.end(); } catch {}
+  try { await closed;await closeSharedRedis();await closeTelemetry();await pool.end(); } catch {}
   process.exit(0);
 }
 

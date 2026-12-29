@@ -1,3 +1,4 @@
+import {dependencyFetch as fetch} from './platform/runtime.ts';
 import {createHash,createHmac,randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
 
 type Client={query:(sql:string,args?:any[])=>Promise<any>;release?:()=>void};

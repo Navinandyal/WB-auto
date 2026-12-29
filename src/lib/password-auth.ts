@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
+import {hash as argonHash,hashSync as argonHashSync,verify as argonVerify,verifySync as argonVerifySync} from '@node-rs/argon2';
+import { createHash, createHmac, randomBytes, scryptSync, scrypt, timingSafeEqual } from 'crypto';
 
 export type SessionUser = {
   id: number;
@@ -31,15 +32,32 @@ export function normalizeLoginPhone(input: string): string {
   return `+${digits}`;
 }
 
-// Uses Node's memory-hard scrypt implementation. Passwords are never stored in plaintext.
-// Format is versioned so a future bcrypt/argon2 migration can be performed transparently.
-export function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString('hex');
-  const hash = scryptSync(password, salt, 64).toString('hex');
-  return `scrypt:v1:${salt}:${hash}`;
+const ARGON_OPTIONS={algorithm:2,memoryCost:19456,timeCost:2,parallelism:1,outputLen:32};
+function supportedArgon(stored:string){
+ const match=stored.match(/^\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$/);
+ return stored.length<512&&match&&Number(match[1])>=8&&Number(match[1])<=262144&&Number(match[2])>=1&&Number(match[2])<=10&&Number(match[3])>=1&&Number(match[3])<=4;
 }
+// Sync variants retain the existing tooling/test API. Request handlers use the
+// asynchronous variants below so expensive hashing does not block the event loop.
+export function hashPassword(password:string):string{return argonHashSync(password,ARGON_OPTIONS);}
+export function verifyPassword(password:string,stored:string|null|undefined):boolean{
+ if(!stored)return false;
+ if(stored.startsWith('$argon2')){if(!supportedArgon(stored))return false;try{return argonVerifySync(stored,password);}catch{return false;}}
+ return verifyLegacyPassword(password,stored);
+}
+export async function hashPasswordAsync(password:string){return argonHash(password,ARGON_OPTIONS);}
+export async function verifyPasswordAsync(password:string,stored:string|null|undefined){
+ if(!stored)return false;
+ if(stored.startsWith('$argon2')){if(!supportedArgon(stored))return false;try{return await argonVerify(stored,password);}catch{return false;}}
+ // Legacy scrypt verification runs off the main thread too.
+ const parts=stored.split(':');const salt=parts[0]==='scrypt'&&parts[1]==='v1'&&parts.length===4?parts[2]:parts.length===2?parts[0]:'';
+ const expected=parts[0]==='scrypt'?parts[3]:parts[1];
+ if(!salt||salt.length>256||!/^(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{128})$/.test(expected||''))return false;
+ return new Promise<boolean>(resolve=>scrypt(password,salt,expected.length/2,(error,actual)=>resolve(!error&&timingSafeEqual(Buffer.from(expected,'hex'),actual))));
+}
+export function passwordNeedsUpgrade(stored:string){return !stored.startsWith('$argon2id$v=19$m=19456,t=2,p=1$');}
 
-export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+function verifyLegacyPassword(password: string, storedHash: string | null | undefined): boolean {
   if (!storedHash) return false;
   const parts = storedHash.split(':');
   let salt = '';

@@ -23,13 +23,13 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   }
 
   try {
-    const [account]=await db.select({isActive:users.isActive,status:users.approvalStatus}).from(users).where(eq(users.id,user.id)).limit(1);
+    const [account]=await db.select({isActive:users.isActive,status:users.approvalStatus,role:users.role}).from(users).where(eq(users.id,user.id)).limit(1);
     markDatabaseAvailable();
     if(!account)return res.status(401).json({error:'Account unavailable.'});
     const readStatus=['/api/account/status','/api/auth/me','/api/notifications'].includes(req.path) && req.method==='GET';
     const unregister=req.path==='/api/push/devices' && req.method==='DELETE';
-    if((!account.isActive || !['ACTIVE','APPROVED'].includes(account.status)) && !readStatus && !unregister && user.role!=='admin')return res.status(403).json({code:account.status==='DEACTIVATED'?'ACCOUNT_DEACTIVATED':'ACCOUNT_SUSPENDED',error:account.status==='DEACTIVATED'?'Your account is deactivated. Contact support to reactivate.':'Your account is not active. Contact support.'});
-    req.user=user;next();
+    if((!account.isActive || !['ACTIVE','APPROVED'].includes(account.status)) && !readStatus && !unregister && account.role!=='admin')return res.status(403).json({code:account.status==='DEACTIVATED'?'ACCOUNT_DEACTIVATED':'ACCOUNT_SUSPENDED',error:account.status==='DEACTIVATED'?'Your account is deactivated. Contact support to reactivate.':'Your account is not active. Contact support.'});
+    req.user={...user,role:account.role||user.role};next();
   }catch{return res.status(503).json({error:'Unable to verify account status. Try again.'});}
 };
 

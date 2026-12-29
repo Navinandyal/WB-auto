@@ -1,5 +1,5 @@
 import {randomBytes,randomInt} from 'node:crypto';
-import {hashPassword,verifyPassword,normalizeLoginPhone} from '../lib/password-auth.ts';
+import {hashPasswordAsync as hashPassword,verifyPasswordAsync as verifyPassword,normalizeLoginPhone} from '../lib/password-auth.ts';
 
 type Store={query:(...args:any[])=>Promise<any>;connect:()=>Promise<any>};
 export function resetDeliveryConfiguration(env=process.env){
@@ -33,7 +33,7 @@ export function createPasswordResetHandlers(store:Store,{deliver=deliverResetCod
           const recent=await c.query("SELECT count(*)::int AS count FROM password_reset_requests WHERE user_id=$1 AND created_at>NOW()-INTERVAL '15 minutes'",[account.id]);
           if(Number(recent.rows[0].count)>=3){await c.query('ROLLBACK');return res.status(429).json({error:'Too many reset requests. Try again in 15 minutes.'});}
           await c.query('UPDATE password_reset_requests SET used_at=NOW() WHERE user_id=$1 AND used_at IS NULL',[account.id]);
-          await c.query("INSERT INTO password_reset_requests(reset_id,user_id,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '15 minutes')",[resetId,account.id,hashPassword(code)]);
+          await c.query("INSERT INTO password_reset_requests(reset_id,user_id,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '15 minutes')",[resetId,account.id,await hashPassword(code)]);
           await c.query('COMMIT');
         }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
         try{await deliver(account.email,code,resetId);}catch{
@@ -52,8 +52,8 @@ export function createPasswordResetHandlers(store:Store,{deliver=deliverResetCod
         c=await store.connect();await c.query('BEGIN');
         const result=await c.query('SELECT *,expires_at>NOW() AS valid_time FROM password_reset_requests WHERE reset_id=$1 FOR UPDATE',[resetId]);const r=result.rows[0];
         if(!r||r.used_at||!r.valid_time||r.attempts>=5){await c.query('ROLLBACK');return res.status(400).json({error:'The code is invalid, expired or already used. Request a new code.'});}
-        if(!verifyPassword(code,r.code_hash)){await c.query('UPDATE password_reset_requests SET attempts=attempts+1 WHERE id=$1',[r.id]);await c.query('COMMIT');return res.status(400).json({error:'The code is invalid or has expired.'});}
-        await c.query('UPDATE users SET password_hash=$1 WHERE id=$2',[hashPassword(password),r.user_id]);
+        if(!await verifyPassword(code,r.code_hash)){await c.query('UPDATE password_reset_requests SET attempts=attempts+1 WHERE id=$1',[r.id]);await c.query('COMMIT');return res.status(400).json({error:'The code is invalid or has expired.'});}
+        await c.query('UPDATE users SET password_hash=$1 WHERE id=$2',[await hashPassword(password),r.user_id]);
         await c.query('UPDATE password_reset_requests SET used_at=NOW() WHERE user_id=$1 AND used_at IS NULL',[r.user_id]);
         await c.query('UPDATE refresh_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',[r.user_id]);
         await c.query('UPDATE biometric_credentials SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL',[r.user_id]);

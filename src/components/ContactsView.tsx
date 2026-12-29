@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Contact } from '../types.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
@@ -19,6 +19,9 @@ export const ContactsView: React.FC = () => {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [cursor,setCursor]=useState<number|null>(null);
+  const [error,setError]=useState('');
+  const generation=useRef(0);
 
   // Modal states
   const [showModal, setShowModal] = useState(false);
@@ -32,28 +35,26 @@ export const ContactsView: React.FC = () => {
   const [modalError, setModalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const loadContacts = async () => {
-    setLoading(true);
+  const loadContacts = async (append=false) => {
+    const ticket=++generation.current;
+    setLoading(true);setError('');
     try {
-      const url = search ? `/api/contacts?search=${encodeURIComponent(search)}` : '/api/contacts';
-      const res = await fetchWithAuth(url);
-      if (res.ok) {
-        const data = await res.json();
-        setContacts(data);
-      }
-    } catch (err) {
-      console.error('Failed to load contacts:', err);
-    } finally {
-      setLoading(false);
-    }
+      const params=new URLSearchParams({limit:'50',search});
+      if(append&&cursor)params.set('before',String(cursor));
+      const res=await fetchWithAuth('/api/contacts/page?'+params);
+      if(!res.ok)throw Error('Could not load contacts. Please try again.');
+      const page=await res.json();
+      if(ticket!==generation.current)return;
+      setContacts(previous=>append?[...previous,...page.items]:page.items);
+      setCursor(page.nextCursor);
+    } catch(err:any) {if(ticket===generation.current)setError(err.message||'Could not load contacts.');}
+    finally {if(ticket===generation.current)setLoading(false);}
   };
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      loadContacts();
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [search]);
+  useEffect(()=>{
+    generation.current++;setContacts([]);setCursor(null);setLoading(true);
+    const timer=setTimeout(()=>{void loadContacts();},300);
+    return ()=>{clearTimeout(timer);generation.current++;};
+  },[search,fetchWithAuth]);
 
   const openCreateModal = () => {
     setEditingContact(null);
@@ -119,15 +120,15 @@ export const ContactsView: React.FC = () => {
       return;
     }
 
+    const snapshot=contacts;const ticket=generation.current;
+    setContacts(previous=>previous.filter(row=>row.id!==contact.id));
     try {
-      const res = await fetchWithAuth(`/api/contacts/${contact.id}`, {
-        method: 'DELETE',
-      });
-      if (res.ok) {
-        await loadContacts();
-      }
-    } catch (err) {
-      console.error('Delete error:', err);
+      const res=await fetchWithAuth(`/api/contacts/${contact.id}`,{method:'DELETE'});
+      if(!res.ok)throw Error('Could not delete contact.');
+    } catch(err:any) {
+      // Restore only this row; do not overwrite newer edits or search results.
+      if(generation.current===ticket)setContacts(previous=>snapshot.filter(row=>row.id===contact.id||previous.some(item=>item.id===row.id)));
+      setError(err.message||'Could not delete contact.');
     }
   };
 
@@ -163,6 +164,8 @@ export const ContactsView: React.FC = () => {
         />
       </div>
 
+      {error&&<div role="alert" className="text-red-300 p-3 rounded-xl bg-red-950/40">{error}<button className="ml-3 underline" onClick={()=>loadContacts()}>Retry</button></div>}
+      {cursor&&<button disabled={loading} onClick={()=>loadContacts(true)} className="px-4 py-2 rounded-xl bg-emerald-700 text-white">{loading?'Loading…':'Load 50 more contacts'}</button>}
       {/* Contacts Table */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <div className="overflow-x-auto">
@@ -181,7 +184,7 @@ export const ContactsView: React.FC = () => {
               {contacts.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-500 text-sm">
-                    {loading ? 'Loading contacts...' : 'No contacts found. Click "Add Contact" to create one.'}
+                    {loading ? <div aria-label="Loading contacts" className="skeleton h-40 rounded-xl mx-4" /> : 'No contacts found. Click "Add Contact" to create one.'}
                   </td>
                 </tr>
               ) : (

@@ -1,1 +1,8 @@
 @import "tailwindcss";
+
+html { scrollbar-gutter: stable; }
+.page-enter { animation: page-enter 160ms ease-out; min-height: 60vh; }
+@keyframes page-enter {from { opacity:.6; transform:translateY(4px); } to {opacity:1;transform:none;}}
+.skeleton {background:linear-gradient(100deg,#1e293b 25%,#334155 50%,#1e293b 75%);background-size:200% 100%;animation:skeleton 1.4s ease-in-out infinite;}
+@keyframes skeleton {to {background-position:-200% 0;}}
+@media(prefers-reduced-motion:reduce){.page-enter,.skeleton{animation:none;}}
