@@ -19,7 +19,7 @@ export const ContactsView: React.FC = () => {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [cursor,setCursor]=useState<number|null>(null);
+  const [cursor,setCursor]=useState<string|null>(null);
   const [error,setError]=useState('');
   const generation=useRef(0);
 
@@ -39,8 +39,8 @@ export const ContactsView: React.FC = () => {
     const ticket=++generation.current;
     setLoading(true);setError('');
     try {
-      const params=new URLSearchParams({limit:'50',search});
-      if(append&&cursor)params.set('before',String(cursor));
+      const params=new URLSearchParams({limit:'50',search,sort:'name'});
+      if(append&&cursor)params.set('after',cursor);
       const res=await fetchWithAuth('/api/contacts/page?'+params);
       if(!res.ok)throw Error('Could not load contacts. Please try again.');
       const page=await res.json();

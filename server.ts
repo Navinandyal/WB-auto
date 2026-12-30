@@ -1,3 +1,4 @@
+import {ensureBirthdaySuggestion} from './src/server/birthday-suggestion.ts';
 import {installStructuredLogging} from './src/server/platform/logging.ts';
 import {context,trace} from '@opentelemetry/api';
 import {apiSpan,endApiSpan,closeTelemetry} from './src/server/platform/telemetry.ts';
@@ -364,6 +365,8 @@ async function initializeApplicationServices() {
       },
     ]);
   }
+
+  await ensureBirthdaySuggestion(pool);
 
   const purgeExpiredAccounts = async () => {
     const accounts=await pool.query("SELECT id FROM users WHERE approval_status='DELETION_PENDING' AND purge_after IS NOT NULL AND purge_after<=NOW()");
@@ -3733,7 +3736,7 @@ app.get('/api/health', async (_req, res) => {
   try {
     if (!await checkDatabaseConnection()) throw new Error('Database unavailable');
     res.json({status:'ok',timestamp:new Date().toISOString(),service:'whatsapp-automation-backend',
-      build:'render-supabase-platform-20261229',deploymentCommit:process.env.DEPLOY_COMMIT||null,
+      build:'render-supabase-birthday-20261230',deploymentCommit:process.env.DEPLOY_COMMIT||null,
       databaseProvider:process.env.DATABASE_PROVIDER||'postgresql',databaseTarget:process.env.DATABASE_TARGET_FINGERPRINT||null});
   } catch {
     res.status(503).json({status:'unavailable',error:'Database connection is not ready.'});

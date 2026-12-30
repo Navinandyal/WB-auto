@@ -372,6 +372,7 @@ export const initDatabaseSchema = async (): Promise<boolean> => {
           executed_at TIMESTAMP DEFAULT NOW()
         );
         CREATE INDEX IF NOT EXISTS contact_group_members_contact_idx ON contact_group_members(contact_id,group_id);
+        CREATE INDEX IF NOT EXISTS contacts_owner_alpha_idx ON contacts(owner_user_id,(LOWER(name) COLLATE "C"),id);
         CREATE INDEX IF NOT EXISTS contacts_owner_cursor_idx ON contacts(owner_user_id,id DESC);
         CREATE INDEX IF NOT EXISTS contacts_owner_phone_idx ON contacts(owner_user_id, phone);
         CREATE INDEX IF NOT EXISTS automations_owner_feed_idx ON automations(owner_user_id,id DESC);
