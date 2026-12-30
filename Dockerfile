@@ -3,6 +3,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+# Explicit input: fail at COPY if the build helper is missing from the context.
+COPY tools/precompress.mjs ./tools/precompress.mjs
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runtime

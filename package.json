@@ -16,7 +16,8 @@
     "test:database": "node --import tsx tests/database-integration.mjs",
     "db:prepare-supabase": "tsx src/db/prepare-supabase.ts",
     "ai:diagnose": "tsx src/server/check-ai-cli.ts",
-    "backup": "node tools/backup-database.mjs"
+    "backup": "node tools/backup-database.mjs",
+    "check:docker": "node tools/verify-docker-build.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

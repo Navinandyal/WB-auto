@@ -11,6 +11,9 @@
 !src/**
 !public/
 !public/**
+!tools/
+tools/*
+!tools/precompress.mjs
 **/.env*
 **/*.local.env
 **/*.dump
