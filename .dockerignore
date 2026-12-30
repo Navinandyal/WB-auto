@@ -19,3 +19,6 @@
 **/*.keystore
 **/node_modules
 **/.git
+
+!tools/
+!tools/precompress.mjs
